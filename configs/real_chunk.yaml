@@ -1,0 +1,51 @@
+# ============================================================
+# Real Chunk Sequential Mode Configuration
+# ============================================================
+# Used for real video chunk sequential training:
+#   python main.py --config configs/real_chunk.yaml --mode train ...
+
+mode: sequential
+video_source: real_chunk
+chunk_profile_path: data/videos/profiles/chunk_profiles.jsonl
+train_video_ids:
+  - big_buck_bunny
+  - elephants_dream
+
+sequential_chunk_episode: true
+use_real_chunk_vmaf: true
+
+reward:
+  alpha: 4.3
+  beta: 1.0
+  lambda_f: 0.1
+
+state:
+  bin_edges: [0.0, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 9.0e18]
+  history_window: 100
+
+action:
+  bitrate_candidates: [250, 400, 600, 850, 1200, 1700, 2300, 3000, 3800, 4700, 5800, 7000]
+  ladder_size: 5
+
+model:
+  hidden_dims: [256, 128]
+
+training:
+  learning_rate: 3.0e-4
+  update_epochs: 4
+  minibatch_size: 32
+  max_grad_norm: 0.5
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_ratio: 0.2
+  entropy_coef: 0.01
+  value_coef: 0.5
+
+env:
+  num_clients: 16
+  trace_split:
+    history_window_samples: 10
+    min_eval_samples: 10
+  chunk_duration: 2.0
+  buffer_size: 60.0
+  rtt_ms: 80.0

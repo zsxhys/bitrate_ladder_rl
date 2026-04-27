@@ -22,16 +22,31 @@ from ..features.network_predictor import NetworkPredictor
 from ..simulator.chunk_simulator import AggregateMetrics, ChunkLevelSimulator, MPCABR
 
 
+# ---------------------------------------------------------------------------
+# ChunkProfile types (used in sequential / real_chunk mode)
+# ---------------------------------------------------------------------------
+from ..features.chunk_profile_loader import ChunkProfileLoader, ChunkProfile
+
+
 @dataclass
 class LadderEvaluation:
     """保存一次 ladder 评估的完整结果。"""
     ladder: List[int]
     metrics: AggregateMetrics
     reward: float
+    video_id: Optional[str] = None
+    chunk_idx: Optional[int] = None
+    start_time: Optional[float] = None
+    end_time: Optional[float] = None
 
 
 class LadderSelectionEnv:
-    """An episodic environment that chooses a full ladder in a single step."""
+    """An episodic environment that chooses a full ladder in a single step.
+
+    Supports two modes:
+    - "one_shot" (default): one ladder decision per episode, synthetic/single-video profile.
+    - "sequential": one chunk at a time, real chunk profiles from chunk_profiles.jsonl.
+    """
 
     def __init__(
         self,
@@ -47,17 +62,29 @@ class LadderSelectionEnv:
         reward_config: Optional[dict] = None,
         history_window_samples: int = 10,
         min_eval_samples: int = 10,
+        chunk_duration: float = 4.0,
+        buffer_size: float = 60.0,
+        rtt_ms: float = 80.0,
+        # --- sequential / real_chunk mode ---
+        mode: str = "one_shot",
+        chunk_profile_path: Optional[str] = None,
+        train_video_ids: Optional[List[str]] = None,
+        use_real_chunk_vmaf: bool = False,
     ):
         """初始化强化学习环境。
 
         reward_config: dict，可选，结构为 {alpha: float, beta: float, lambda_f: float}
                        若为 None，则使用内部默认值 {alpha: 4.3, beta: 1.0, lambda_f: 0.1}
         """
+        if mode not in ("one_shot", "sequential"):
+            raise ValueError(f"mode must be 'one_shot' or 'sequential', got: {mode}")
+        self.mode = mode
+
         self.traces = list(traces)
-        self.video_profiles = list(video_profiles)
+        self.video_profiles = list(video_profiles) if video_profiles is not None else []
         if not self.traces:
             raise ValueError("LadderSelectionEnv requires at least one trace")
-        if not self.video_profiles:
+        if not self.video_profiles and self.mode != "sequential":
             raise ValueError("LadderSelectionEnv requires at least one video profile")
 
         if candidate_bitrates is not None and list(candidate_bitrates) != list(DEFAULT_BITRATE_CANDIDATES):
@@ -65,7 +92,8 @@ class LadderSelectionEnv:
                 "candidate_bitrates must match DEFAULT_BITRATE_CANDIDATES exactly: "
                 f"{list(DEFAULT_BITRATE_CANDIDATES)}"
             )
-        self._validate_video_profiles_cover_fixed_candidates()
+        if self.mode != "sequential":
+            self._validate_video_profiles_cover_fixed_candidates()
         self.candidate_bitrates = np.asarray(DEFAULT_BITRATE_CANDIDATES, dtype=np.int32)
         self.ladder_size = ladder_size
         self.min_spacing_kbps = min_spacing_kbps
@@ -73,6 +101,9 @@ class LadderSelectionEnv:
         self.num_clients = num_clients
         self.history_window_samples = int(history_window_samples)
         self.min_eval_samples = int(min_eval_samples)
+        self.chunk_duration = float(chunk_duration)
+        self.buffer_size = float(buffer_size)
+        self.rtt_ms = float(rtt_ms)
         if self.history_window_samples <= 0:
             raise ValueError("history_window_samples must be positive")
         if self.min_eval_samples <= 0:
@@ -86,10 +117,19 @@ class LadderSelectionEnv:
         self.beta = _rc.get("beta", 1.0)
         self.lambda_f = _rc.get("lambda_f", 0.1)
         if simulator is None:
-            self.simulator = ChunkLevelSimulator(qoe_alpha=self.alpha, qoe_beta=self.beta)
+            self.simulator = ChunkLevelSimulator(
+                chunk_duration=self.chunk_duration,
+                buffer_size=self.buffer_size,
+                rtt_ms=self.rtt_ms,
+                qoe_alpha=self.alpha,
+                qoe_beta=self.beta,
+            )
         else:
             self.simulator = simulator
             if isinstance(self.simulator, ChunkLevelSimulator):
+                self.simulator.chunk_duration = self.chunk_duration
+                self.simulator.buffer_size_limit = self.buffer_size
+                self.simulator.rtt_ms = self.rtt_ms
                 self.simulator.qoe_alpha = self.alpha
                 self.simulator.qoe_beta = self.beta
 
@@ -106,6 +146,34 @@ class LadderSelectionEnv:
         self.history_tracker = BitrateHistoryTracker(window_size=100)
         # 子阶段2新增：F(8) 历史观测窗口网络统计量提取器
         self.network_predictor = NetworkPredictor()
+
+        # --- sequential / real_chunk mode ---
+        if mode not in ("one_shot", "sequential"):
+            raise ValueError(f"mode must be 'one_shot' or 'sequential', got: {mode}")
+        self.mode = mode
+        self.use_real_chunk_vmaf = use_real_chunk_vmaf
+
+        if self.mode == "sequential":
+            if not chunk_profile_path:
+                raise ValueError("sequential mode requires chunk_profile_path")
+            if not train_video_ids:
+                raise ValueError("sequential mode requires train_video_ids")
+            self._chunk_loader = ChunkProfileLoader(chunk_profile_path)
+            available = set(self._chunk_loader.get_video_ids())
+            for vid in train_video_ids:
+                if vid not in available:
+                    raise ValueError(f"train_video_id='{vid}' not found in {chunk_profile_path}")
+            self._train_video_ids = list(train_video_ids)
+            self.current_chunks = []
+            self.chunk_idx = 0
+            self.chunk_duration = 2.0
+            self.current_chunk = None
+        else:
+            self._chunk_loader = None
+            self._train_video_ids = None
+            self.current_chunks = []
+            self.chunk_idx = 0
+            self.current_chunk = None
 
         self.observation_dim = self._build_observation().shape[0]
         self.action_dim = len(self.candidate_bitrates)
@@ -126,8 +194,31 @@ class LadderSelectionEnv:
                 )
 
     def reset(self) -> Dict[str, np.ndarray]:
-        """重置环境，并随机抽取当前视频和客户端轨迹。"""
-        self.current_video = self.video_profiles[int(self.rng.integers(0, len(self.video_profiles)))]
+        """重置环境，并随机抽取当前视频和客户端轨迹。
+
+        sequential 模式下：随机选择一个 train_video_id，加载其 chunk 列表，chunk_idx=0。
+        """
+        if self.mode == "sequential":
+            chosen_video_id = str(self.rng.choice(self._train_video_ids))
+            self.current_chunks = self._chunk_loader.get_chunks(chosen_video_id)
+            self.chunk_idx = 0
+            self.current_chunk = self.current_chunks[self.chunk_idx]
+            # Dummy video profile for simulator (chunk_sizes structure only;
+            # actual quality from vmaf_override in step())
+            num_chunks = len(self.current_chunks)
+            self.current_video = VideoProfile(
+                video_id=chosen_video_id,
+                feature=np.zeros(4, dtype=np.float32),
+                chunk_sizes={k: np.ones(num_chunks, dtype=np.float32) * 100.0 for k in DEFAULT_BITRATE_CANDIDATES},
+                vmaf={k: np.ones(num_chunks, dtype=np.float32) * 80.0 for k in DEFAULT_BITRATE_CANDIDATES},
+                num_chunks=num_chunks,
+                chunk_duration=self.chunk_duration,
+            )
+        else:
+            self.current_video = self.video_profiles[int(self.rng.integers(0, len(self.video_profiles)))]
+            self.current_chunks = []
+            self.chunk_idx = 0
+            self.current_chunk = None
         indices = self.rng.integers(0, len(self.traces), size=self.num_clients)
         self.current_traces = [self.traces[int(index)] for index in indices]
         self.history_traces, self.eval_traces, self.trace_split_indices = self._split_traces_for_episode(
@@ -164,21 +255,69 @@ class LadderSelectionEnv:
             ladder = self._indices_to_ladder(action_indices.tolist())
             topk_indices = action_indices  # 用于 H 更新
 
-        evaluation = self.evaluate_ladder(ladder)
+        vmaf_override: Optional[Dict[str, float]] = None
+        if self.mode == "sequential" and self.use_real_chunk_vmaf and self.current_chunk is not None:
+            vmaf_override = self.current_chunk.vmaf_by_bitrate
+
+        evaluation = self.evaluate_ladder(ladder, vmaf_override=vmaf_override)
         self.previous_ladder = ladder
         self.latest_evaluation = evaluation
 
         # 更新 H(12)：将本次 Top-5 选中的 indices 记录到历史分布
         for idx in topk_indices:
             self.history_tracker.update(int(idx))
+
+        # sequential mode: determine done and advance chunk_idx
+        next_chunk_idx = None
+        if self.mode == "sequential":
+            is_last_chunk = (self.chunk_idx >= len(self.current_chunks) - 1)
+            if is_last_chunk:
+                done = True
+                # Store chunk metadata for info before clearing
+                video_id = self.current_chunk.video_id if self.current_chunk else None
+                chunk_idx_used = self.chunk_idx
+                start_time = self.current_chunk.start_time if self.current_chunk else None
+                end_time = self.current_chunk.end_time if self.current_chunk else None
+                self.current_chunk = None
+            else:
+                done = False
+                video_id = self.current_chunk.video_id if self.current_chunk else None
+                chunk_idx_used = self.chunk_idx
+                next_chunk_idx = self.chunk_idx + 1
+                start_time = self.current_chunk.start_time if self.current_chunk else None
+                end_time = self.current_chunk.end_time if self.current_chunk else None
+                # Advance to next chunk
+                self.chunk_idx += 1
+                self.current_chunk = self.current_chunks[self.chunk_idx]
+        else:
+            done = True
+            video_id = None
+            chunk_idx_used = None
+            next_chunk_idx = None
+            start_time = None
+            end_time = None
+
         info = {
             "ladder": ladder,
             "aggregate_metrics": evaluation.metrics,
             "reward": evaluation.reward,
+            # sequential metadata
+            "video_id": video_id,
+            "chunk_idx_used": chunk_idx_used,
+            "next_chunk_idx": next_chunk_idx,
+            "start_time": start_time,
+            "end_time": end_time,
+            "done": done,
         }
-        return self._state(), evaluation.reward, True, info
 
-    def evaluate_ladder(self, ladder: Sequence[int]) -> LadderEvaluation:
+        return self._state(), evaluation.reward, done, info
+
+    def evaluate_ladder(
+        self,
+        ladder: Sequence[int],
+        vmaf_override: Optional[Dict[str, float]] = None,
+        dummy_video_profile: Optional[VideoProfile] = None,
+    ) -> LadderEvaluation:
         """
         对一整套 ladder 做多客户端播放仿真并计算奖励。
 
@@ -187,16 +326,25 @@ class LadderSelectionEnv:
             QoE_i = VMAF_mean - alpha * rebuffer_i - beta * smoothness_i
         alpha, beta, lambda_f 均从 self.alpha / self.beta / self.lambda_f 读取（阶段2A配置化）。
         VMAF_mean 等已在 ChunkLevelSimulator 的 SessionMetrics.qoe 中预计算。
+
+        sequential 模式使用 dummy_video_profile（仅提供 num_chunks 和 chunk_sizes 结构），
+        实际 VMAF 来自 vmaf_override。
         """
-        if self.current_video is None or not self.eval_traces:
+        if not self.eval_traces:
+            raise RuntimeError("Environment must be reset before ladder evaluation")
+        if self.current_video is None and self.mode != "sequential":
             raise RuntimeError("Environment must be reset before ladder evaluation")
 
         ladder = sorted(int(value) for value in ladder)
+        video_for_sim = self.current_video if self.current_video is not None else dummy_video_profile
+        if video_for_sim is None:
+            raise RuntimeError("No video profile available for simulation")
         metrics = self.simulator.simulate_multi_client(
             bitrate_ladder=ladder,
-            video_profile=self.current_video,
+            video_profile=video_for_sim,
             network_traces=self.eval_traces,
             abr_algorithm=MPCABR(),
+            vmaf_override=vmaf_override,
         )
         # 论文方案 reward：mean(QoE) - λ * std(QoE)
         reward = float(metrics.mean_qoe - self.lambda_f * metrics.std_qoe)
@@ -296,11 +444,13 @@ class LadderSelectionEnv:
             network_stats = np.zeros(8, dtype=np.float32)
 
         # V(4): 视频内容特征（SI/TI 初版）
-        video_feature = (
-            self.current_video.feature.astype(np.float32)
-            if self.current_video is not None
-            else np.zeros(4, dtype=np.float32)
-        )
+        # sequential 模式：使用当前 chunk 的 features_v4
+        if self.mode == "sequential" and self.current_chunk is not None:
+            video_feature = np.asarray(self.current_chunk.features_v4, dtype=np.float32)
+        elif self.current_video is not None:
+            video_feature = self.current_video.feature.astype(np.float32)
+        else:
+            video_feature = np.zeros(4, dtype=np.float32)
 
         return np.concatenate([bandwidth_dist, history_dist, network_stats, video_feature]).astype(np.float32)
 
@@ -409,4 +559,3 @@ __all__ = [
     "LadderEvaluation",
     "LadderSelectionEnv",
 ]
-

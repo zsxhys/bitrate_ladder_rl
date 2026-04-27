@@ -111,6 +111,7 @@ class ChunkLevelSimulator:
         video_profile: VideoProfile,
         network_trace: Trace,
         abr_algorithm: str | MPCABR = "mpc",
+        vmaf_override: Optional[Dict[str, float]] = None,
     ) -> SessionMetrics:
         """模拟单个客户端完整观看一个视频的播放过程。"""
         ladder = sorted(int(value) for value in bitrate_ladder)
@@ -149,7 +150,11 @@ class ChunkLevelSimulator:
             bitrate_history.append(selected_bitrate)
             buffer_history.append(buffer_level)
             throughput_history.append(throughput)
-            quality_history.append(float(video_profile.vmaf[selected_bitrate][chunk_index]))
+            quality_history.append(
+                float(vmaf_override[str(selected_bitrate)])
+                if vmaf_override is not None
+                else float(video_profile.vmaf[selected_bitrate][chunk_index])
+            )
 
             trace_ptr = min(
                 trace_ptr + max(1, int(np.ceil(download_time / max(step_sec, 1e-6)))),
@@ -170,6 +175,7 @@ class ChunkLevelSimulator:
         video_profile: VideoProfile,
         network_traces: Sequence[Trace],
         abr_algorithm: str | MPCABR = "mpc",
+        vmaf_override: Optional[Dict[str, float]] = None,
     ) -> AggregateMetrics:
         """对多个客户端轨迹批量仿真，并聚合成整体指标。"""
         client_metrics = [
@@ -178,6 +184,7 @@ class ChunkLevelSimulator:
                 video_profile=video_profile,
                 network_trace=trace,
                 abr_algorithm=abr_algorithm,
+                vmaf_override=vmaf_override,
             )
             for trace in network_traces
         ]

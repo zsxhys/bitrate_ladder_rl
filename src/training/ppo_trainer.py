@@ -32,8 +32,10 @@ class RolloutBatch:
     returns: np.ndarray
     advantages: np.ndarray
     values: np.ndarray
+    rewards: List[float]
     episode_rewards: List[float]
     episode_ladders: List[List[int]]
+    episode_lengths: List[int]
 
 
 class PPOTrainer:
@@ -69,8 +71,12 @@ class PPOTrainer:
         self.model.to(self.device)
         self.optimizer = Adam(self.model.parameters(), lr=learning_rate)
 
-    def collect_rollouts(self, num_episodes: int) -> RolloutBatch:
-        """收集若干个 episode 的训练样本。"""
+    def collect_rollouts(self, num_episodes: int, max_steps_per_episode: int = 500) -> RolloutBatch:
+        """收集若干个 episode 的训练样本。
+
+        支持 multi-step episodes（sequential real_chunk 模式）。
+        每个 step 的 (s, a, log_prob, v, r, done) 都加入 batch。
+        """
         observations: List[np.ndarray] = []
         action_masks: List[np.ndarray] = []
         actions: List[np.ndarray] = []
@@ -79,27 +85,52 @@ class PPOTrainer:
         rewards: List[float] = []
         dones: List[bool] = []
         episode_rewards: List[float] = []
+        episode_lengths: List[int] = []
         episode_ladders: List[List[int]] = []
 
         for _ in range(num_episodes):
             state = self.env.reset()
-            Z, action, log_prob, value = self.model.act(
-                state["observation"],
-                state["action_mask"],
-                candidate_bitrates=self.env.candidate_bitrates,
-                ladder_size=self.env.ladder_size,
-                min_spacing_kbps=self.env.min_spacing_kbps,
-                deterministic=False,
-            )
-            _, reward, done, info = self.env.step(Z)
-            observations.append(state["observation"])
-            action_masks.append(state["action_mask"])
-            actions.append(action)
-            log_probs.append(log_prob)
-            values.append(value)
-            rewards.append(float(reward))
-            dones.append(done)
-            episode_rewards.append(float(reward))
+            episode_reward = 0.0
+            episode_steps = 0
+            steps_since_reset = 0
+
+            while True:
+                Z, action, log_prob, value = self.model.act(
+                    state["observation"],
+                    state["action_mask"],
+                    candidate_bitrates=self.env.candidate_bitrates,
+                    ladder_size=self.env.ladder_size,
+                    min_spacing_kbps=self.env.min_spacing_kbps,
+                    deterministic=False,
+                )
+                next_state, reward, done, info = self.env.step(Z)
+
+                observations.append(state["observation"])
+                action_masks.append(state["action_mask"])
+                actions.append(action)
+                log_probs.append(log_prob)
+                values.append(value)
+                rewards.append(float(reward))
+                dones.append(done)
+
+                episode_reward += reward
+                episode_steps += 1
+                steps_since_reset += 1
+
+                # Guard against infinite loops (e.g. env bug returning done=False forever)
+                if steps_since_reset >= max_steps_per_episode:
+                    raise RuntimeError(
+                        f"Episode exceeded max_steps_per_episode={max_steps_per_episode} "
+                        f"without terminating. Check env step() logic."
+                    )
+
+                if done:
+                    break
+
+                state = next_state
+
+            episode_rewards.append(episode_reward)
+            episode_lengths.append(episode_steps)
             episode_ladders.append(list(info.get("ladder", [])))
 
         returns, advantages = self._compute_returns_advantages(rewards, values, dones)
@@ -112,8 +143,10 @@ class PPOTrainer:
             returns=returns.astype(np.float32),
             advantages=advantages.astype(np.float32),
             values=np.asarray(values, dtype=np.float32),
+            rewards=rewards,
             episode_rewards=episode_rewards,
             episode_ladders=episode_ladders,
+            episode_lengths=episode_lengths,
         )
 
     def train(
@@ -130,6 +163,9 @@ class PPOTrainer:
             "entropy": [],
             "train_reward": [],
             "eval_reward": [],
+            "train_step_reward_mean": [],
+            "train_episode_total_reward_mean": [],
+            "train_episode_length_mean": [],
         }
         history_ladders: List[List[List[int]]] = []
         best_eval = -float("inf")
@@ -140,11 +176,17 @@ class PPOTrainer:
             eval_summary = self.evaluate(num_episodes=max(4, episodes_per_update // 2))
             train_reward = float(np.mean(batch.episode_rewards))
             eval_reward = eval_summary["mean_reward"]
+            train_step_reward_mean = float(np.mean(batch.rewards))
+            train_episode_total = float(np.mean(batch.episode_rewards))
+            train_episode_len = float(np.mean(batch.episode_lengths)) if batch.episode_lengths else 0.0
             history["policy_loss"].append(losses["policy_loss"])
             history["value_loss"].append(losses["value_loss"])
             history["entropy"].append(losses["entropy"])
             history["train_reward"].append(train_reward)
             history["eval_reward"].append(eval_reward)
+            history["train_step_reward_mean"].append(train_step_reward_mean)
+            history["train_episode_total_reward_mean"].append(train_episode_total)
+            history["train_episode_length_mean"].append(train_episode_len)
             history_ladders.append([list(ladder) for ladder in batch.episode_ladders])
 
             saved_best = False
@@ -165,6 +207,11 @@ class PPOTrainer:
                     f"   eval  {eval_reward:>8.3f}"
                     f"  (std={eval_summary['std_reward']:>5.3f})"
                     f"   QoE={eval_summary['mean_qoe']:>7.3f}"
+                )
+                detail_line = (
+                    f" detail  │  step_mean={train_step_reward_mean:>7.3f}"
+                    f"  ep_total={train_episode_total:>8.3f}"
+                    f"  ep_len={train_episode_len:>5.1f}"
                 )
 
                 # loss 行
@@ -191,6 +238,7 @@ class PPOTrainer:
                     update_tag.center(len(bar), "━"),
                     sep,
                     reward_line,
+                    detail_line,
                     loss_line,
                     best_line,
                     sep,
@@ -253,30 +301,50 @@ class PPOTrainer:
         }
 
     def evaluate(self, num_episodes: int = 8) -> Dict[str, float]:
-        """以确定性策略评估当前模型表现。"""
+        """以确定性策略评估当前模型表现。
+
+        在 sequential / real_chunk 模式下，一个 episode = 多个 step（直到 done=True）。
+        """
         rewards: List[float] = []
         qoes: List[float] = []
+        episode_lengths: List[int] = []
+        step_rewards: List[float] = []
         for _ in range(num_episodes):
             state = self.env.reset()
-            Z, action, _, _ = self.model.act(
-                state["observation"],
-                state["action_mask"],
-                candidate_bitrates=self.env.candidate_bitrates,
-                ladder_size=self.env.ladder_size,
-                min_spacing_kbps=self.env.min_spacing_kbps,
-                deterministic=True,
-            )
-            _, reward, done, info = self.env.step(Z)
-            if not done:
-                raise RuntimeError("Single-step ladder environment is expected to terminate after one action")
-            rewards.append(float(reward))
-            aggregate = info.get("aggregate_metrics")
-            if aggregate is not None:
-                qoes.append(float(aggregate.mean_qoe))
+            episode_reward = 0.0
+            episode_qoe_sum = 0.0
+            episode_qoe_count = 0
+            episode_steps = 0
+            while True:
+                Z, action, _, _ = self.model.act(
+                    state["observation"],
+                    state["action_mask"],
+                    candidate_bitrates=self.env.candidate_bitrates,
+                    ladder_size=self.env.ladder_size,
+                    min_spacing_kbps=self.env.min_spacing_kbps,
+                    deterministic=True,
+                )
+                state, reward, done, info = self.env.step(Z)
+                episode_reward += reward
+                episode_steps += 1
+                step_rewards.append(float(reward))
+                aggregate = info.get("aggregate_metrics")
+                if aggregate is not None:
+                    episode_qoe_sum += float(aggregate.mean_qoe)
+                    episode_qoe_count += 1
+                if done:
+                    break
+            rewards.append(float(episode_reward))
+            episode_lengths.append(episode_steps)
+            if episode_qoe_count > 0:
+                qoes.append(episode_qoe_sum / episode_qoe_count)
         return {
             "mean_reward": float(np.mean(rewards)),
             "std_reward": float(np.std(rewards)),
             "mean_qoe": float(np.mean(qoes)) if qoes else float("nan"),
+            "eval_episode_total_reward_mean": float(np.mean(rewards)),
+            "eval_episode_length_mean": float(np.mean(episode_lengths)),
+            "eval_step_reward_mean": float(np.mean(step_rewards)) if step_rewards else float("nan"),
         }
 
     def _compute_returns_advantages(

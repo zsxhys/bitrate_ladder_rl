@@ -118,12 +118,18 @@ def build_env(
     num_clients: int,
     reward_config: dict | None = None,
     env_config: dict | None = None,
+    # --- sequential / real_chunk mode ---
+    mode: str = "one_shot",
+    chunk_profile_path: str | None = None,
+    train_video_ids: list | None = None,
+    use_real_chunk_vmaf: bool = False,
 ) -> LadderSelectionEnv:
     """根据已加载数据构建服务器端 ladder 选择环境。
 
     论文设计固定使用 12 个候选码率，环境动作维度必须保持为 12。
     """
     trace_split_config = (env_config or {}).get("trace_split", {})
+    env_config = env_config or {}
     return LadderSelectionEnv(
         traces=traces,
         video_profiles=videos,
@@ -133,7 +139,14 @@ def build_env(
         reward_config=reward_config,
         history_window_samples=trace_split_config.get("history_window_samples", 10),
         min_eval_samples=trace_split_config.get("min_eval_samples", 10),
+        chunk_duration=env_config.get("chunk_duration", 4.0),
+        buffer_size=env_config.get("buffer_size", 60.0),
+        rtt_ms=env_config.get("rtt_ms", 80.0),
         ladder_size=5,
+        mode=mode,
+        chunk_profile_path=chunk_profile_path,
+        train_video_ids=train_video_ids,
+        use_real_chunk_vmaf=use_real_chunk_vmaf,
     )
 
 
@@ -221,6 +234,10 @@ def main() -> None:
         num_clients=args.num_clients,
         reward_config=config.get("reward", {}),
         env_config=config.get("env", {}),
+        mode=config.get("mode", "one_shot"),
+        chunk_profile_path=config.get("chunk_profile_path"),
+        train_video_ids=config.get("train_video_ids"),
+        use_real_chunk_vmaf=config.get("use_real_chunk_vmaf", False),
     )
     hidden_dims = config.get("model", {}).get("hidden_dims", [256, 128])
     model = ActorCriticNetwork(state_dim=env.observation_dim, action_dim=env.action_dim, hidden_dims=hidden_dims)
