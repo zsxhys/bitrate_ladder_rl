@@ -1,0 +1,39 @@
+# ============================================================
+# 论文方案轻量配置 — 阶段2A
+# 使用说明：
+#   python main.py --config configs/default.yaml --mode train ...
+#   CLI 参数会覆盖此文件中的同名项
+# ============================================================
+
+reward:
+  alpha: 4.3        # rebuffer 惩罚系数
+  beta: 1.0         # smoothness 惩罚系数
+  lambda_f: 0.1     # 公平性权重
+
+state:
+  bin_edges: [0.0, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 9.0e18]  # 8 bins，末位 inf
+  history_window: 100  # BitrateHistoryTracker 滑动窗口大小
+
+action:
+  bitrate_candidates: [250, 400, 600, 850, 1200, 1700, 2300, 3000, 3800, 4700, 5800, 7000]
+  ladder_size: 5
+
+model:
+  hidden_dims: [256, 128]  # Actor-Critic 共享骨架 hidden 层
+
+training:
+  learning_rate: 3.0e-4
+  update_epochs: 4
+  minibatch_size: 32
+  max_grad_norm: 0.5
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_ratio: 0.2
+  entropy_coef: 0.01
+  value_coef: 0.5
+
+env:
+  num_clients: 16
+  chunk_duration: 4.0
+  buffer_size: 60.0
+  rtt_ms: 80.0
