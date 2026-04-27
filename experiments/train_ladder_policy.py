@@ -10,8 +10,11 @@ import json
 from pathlib import Path
 import sys
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
+CONFIG = ROOT / "configs" / "default.yaml"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(SRC) not in sys.path:
@@ -29,6 +32,33 @@ from src.training.ppo_trainer import PPOTrainer
 
 
 DEFAULT_DEEPLADDER_TRACE_DIR = ROOT / "data" / "network_traces"
+
+
+def _load_config(config_path: Path = CONFIG) -> dict:
+    """加载 YAML 配置文件。"""
+    if not config_path.exists():
+        return {}
+    with open(config_path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def build_experiment_env(
+    traces,
+    videos,
+    num_clients: int,
+    seed: int,
+    config: dict | None = None,
+) -> LadderSelectionEnv:
+    """按实验入口配置构造 LadderSelectionEnv。"""
+    config = config if config is not None else _load_config()
+    return LadderSelectionEnv(
+        traces=traces,
+        video_profiles=videos,
+        candidate_bitrates=DEFAULT_BITRATE_CANDIDATES,
+        num_clients=num_clients,
+        seed=seed,
+        reward_config=config.get("reward", {}),
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -53,6 +83,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     """训练主流程。"""
     args = parse_args()
+    config = _load_config()
     data_root = Path(args.data_root)
     synthetic_trace_dir = data_root / "traces"
     video_dir = data_root / "video_profiles"
@@ -75,12 +106,12 @@ def main() -> None:
             bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
         )
     videos = load_video_profiles(video_dir)
-    env = LadderSelectionEnv(
+    env = build_experiment_env(
         traces=traces,
-        video_profiles=videos,
-        candidate_bitrates=DEFAULT_BITRATE_CANDIDATES,
+        videos=videos,
         num_clients=args.num_clients,
         seed=args.seed,
+        config=config,
     )
     model = ActorCriticNetwork(state_dim=env.observation_dim, action_dim=env.action_dim)
     trainer = PPOTrainer(env=env, model=model)

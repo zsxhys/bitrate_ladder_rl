@@ -21,12 +21,12 @@
 | 19 维，结构 `[B(6)\|prev_ladder(5)\|V(8)]` | 32 维，结构 `[B(8)\|H(12)\|F(8)\|V(4)]` |
 | B(6)：6-bucket 对数分箱 | B(8)：8-bucket 扩展分箱（含 0.0 和 +inf 边界处理） |
 | H：无独立历史跟踪器，仅 prev_ladder_normalized(5) | H(12)：BitrateHistoryTracker 滑动窗口频率分布（100 步记忆） |
-| F(8)：`compute_historical_stats(current_traces[0])`，仅第一条 trace | F(8)：`compute_multi_client_stats(current_traces)`，所有 traces 拼接统计 |
+| F(8)：`compute_historical_stats(current_traces[0])`，仅第一条 trace | F(8)：`compute_multi_client_stats(history_traces)`，历史观测窗口内所有 client traces 拼接统计 |
 | F(8) 语义：`[mean, std, min, max, p25, p50, p75, trend]` | F(8) 语义：`[min, p10, p25, p50, p75, p90, max, std]` |
 | V(8)：`(motion, texture, complexity, brightness_variance)` 语义模糊 | V(4)：`(SI_mean, SI_std, TI_mean, TI_std)` 符合 VQEG 标准 |
 
 **改进效果**：
-- 多客户端拼接统计使 F(8) 直接反映"最差客户端带宽"（min）、"带宽多样性"（std）等关键信息，为 reward 差异化提供信息基础
+- 历史观测窗口的多客户端拼接统计使 F(8) 直接反映"最差客户端带宽"（min）、"带宽多样性"（std）等关键信息，为 reward 差异化提供信息基础
 - H(12) 赋予策略历史记忆能力，可感知自身行为模式而非仅依赖当前 state
 - V(4) 语义标准化，便于与 VMAF lookup table 建立可解释映射
 

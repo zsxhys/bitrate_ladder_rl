@@ -90,11 +90,20 @@ class MPCABR:
 class ChunkLevelSimulator:
     """Chunk-level playback simulator driven purely by synthetic inputs."""
 
-    def __init__(self, chunk_duration: float = 4.0, buffer_size: float = 60.0, rtt_ms: float = 80.0):
+    def __init__(
+        self,
+        chunk_duration: float = 4.0,
+        buffer_size: float = 60.0,
+        rtt_ms: float = 80.0,
+        qoe_alpha: float = 4.3,
+        qoe_beta: float = 1.0,
+    ):
         """初始化 chunk 级播放仿真器。"""
         self.chunk_duration = chunk_duration
         self.buffer_size_limit = buffer_size
         self.rtt_ms = rtt_ms
+        self.qoe_alpha = qoe_alpha
+        self.qoe_beta = qoe_beta
 
     def simulate_session(
         self,
@@ -190,8 +199,8 @@ class ChunkLevelSimulator:
             return 1.0
         return float((trace.time_ms[1] - trace.time_ms[0]) / 1000.0)
 
-    @staticmethod
     def _compute_final_metrics(
+        self,
         bitrate_history: Sequence[int],
         buffer_history: Sequence[float],
         throughput_history: Sequence[float],
@@ -204,7 +213,7 @@ class ChunkLevelSimulator:
         avg_bitrate = float(np.mean(bitrates))
         avg_quality = float(np.mean(qualities) / 100.0)
         smoothness = float(np.mean(np.abs(np.diff(qualities))) / 100.0) if len(qualities) > 1 else 0.0
-        qoe = float(avg_quality - 4.3 * total_rebuffer - smoothness)
+        qoe = float(avg_quality - self.qoe_alpha * total_rebuffer - self.qoe_beta * smoothness)
         return SessionMetrics(
             qoe=qoe,
             rebuffer_time=float(total_rebuffer),

@@ -18,12 +18,15 @@ if str(ROOT) not in sys.path:
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from src.data.network_traces import SyntheticTraceGenerator, load_deepladder_traces, load_traces
+from main import _load_config, build_env
+from src.data.network_traces import Trace, SyntheticTraceGenerator, load_deepladder_traces, load_traces
 from src.environment.streaming_env import LadderSelectionEnv
-from src.features.video_extractor import SyntheticVideoProfileGenerator, load_video_profiles
+from src.features.bitrate_history import BitrateHistoryTracker
+from src.features.video_extractor import DEFAULT_BITRATE_CANDIDATES, SyntheticVideoProfileGenerator, load_video_profiles
 from src.models.actor_critic import ActorCriticNetwork
-from src.simulator.chunk_simulator import ChunkLevelSimulator
+from src.simulator.chunk_simulator import AggregateMetrics, ChunkLevelSimulator
 from src.training.ppo_trainer import PPOTrainer
+from experiments import ablation_synthetic_settings, evaluate_dynamic_vs_fixed, train_ladder_policy
 
 
 class SyntheticPipelineTests(unittest.TestCase):
@@ -49,6 +52,13 @@ class SyntheticPipelineTests(unittest.TestCase):
             vmafs = [profile.vmaf[bitrate][chunk_index] for bitrate in bitrates]
             self.assertTrue(all(chunk_sizes[index] <= chunk_sizes[index + 1] for index in range(len(chunk_sizes) - 1)))
             self.assertTrue(all(vmafs[index] <= vmafs[index + 1] for index in range(len(vmafs) - 1)))
+
+    def test_synthetic_video_profile_covers_fixed_candidate_bitrates(self):
+        """验证默认 synthetic video profile 覆盖全部固定候选码率。"""
+        profile = SyntheticVideoProfileGenerator(seed=12).generate_profile(num_chunks=6)
+
+        self.assertEqual(sorted(profile.chunk_sizes.keys()), list(DEFAULT_BITRATE_CANDIDATES))
+        self.assertEqual(sorted(profile.vmaf.keys()), list(DEFAULT_BITRATE_CANDIDATES))
 
     def test_generated_data_can_be_saved_and_loaded(self):
         """验证生成的数据可以成功保存并重新加载。"""
@@ -99,18 +109,76 @@ class SyntheticPipelineTests(unittest.TestCase):
         self.assertTrue(np.isfinite(metrics.qoe))
         self.assertGreaterEqual(metrics.rebuffer_time, 0.0)
 
+    def test_ladder_env_uses_fixed_candidate_bitrates(self):
+        """验证环境始终使用论文固定的 12 个候选码率。"""
+        traces = SyntheticTraceGenerator(seed=31).generate_batch(num_traces=2, duration_range=(40, 40))
+        videos = SyntheticVideoProfileGenerator(seed=31).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+        env = LadderSelectionEnv(
+            traces=traces,
+            video_profiles=videos,
+            seed=31,
+        )
+        state = env.reset()
+
+        self.assertEqual(env.candidate_bitrates.tolist(), list(DEFAULT_BITRATE_CANDIDATES))
+        self.assertEqual(env.action_dim, 12)
+        self.assertEqual(state["observation"].shape, (32,))
+
+    def test_ladder_env_rejects_candidate_bitrate_override(self):
+        """验证外部候选码率不能静默绕过固定论文设计。"""
+        traces = SyntheticTraceGenerator(seed=33).generate_batch(num_traces=2, duration_range=(40, 40))
+        videos = SyntheticVideoProfileGenerator(seed=33).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+
+        with self.assertRaisesRegex(ValueError, "candidate_bitrates"):
+            LadderSelectionEnv(
+                traces=traces,
+                video_profiles=videos,
+                candidate_bitrates=[300, 700, 1100, 1500, 1900],
+                seed=33,
+            )
+
+    def test_bitrate_history_tracker_uses_fixed_12_dim_distribution(self):
+        """验证 H 分布维度与固定候选码率集合一致。"""
+        tracker = BitrateHistoryTracker(window_size=4)
+        tracker.update(0)
+        tracker.update(11)
+
+        distribution = tracker.get_distribution()
+        self.assertEqual(distribution.shape, (len(DEFAULT_BITRATE_CANDIDATES),))
+        self.assertEqual(distribution.shape, (12,))
+        self.assertAlmostEqual(float(np.sum(distribution)), 1.0)
+
+    def test_build_env_rejects_video_profile_missing_fixed_candidates(self):
+        """验证 main.build_env 在视频 profile 缺少固定候选码率时 fail fast。"""
+        traces = SyntheticTraceGenerator(seed=32).generate_batch(num_traces=2, duration_range=(40, 40))
+        videos = SyntheticVideoProfileGenerator(seed=32).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=[300, 700, 1100, 1500, 1900],
+        )
+
+        with self.assertRaisesRegex(ValueError, "video_0000.*250"):
+            build_env(traces=traces, videos=videos, seed=32, num_clients=2)
+
     def test_ladder_env_accepts_full_ladder_action(self):
         """验证环境可以一次接收 Z 向量（12维）并通过 Top-5 生成完整 ladder。"""
         traces = SyntheticTraceGenerator(seed=5).generate_batch(num_traces=8, duration_range=(60, 60))
         videos = SyntheticVideoProfileGenerator(seed=5).generate_batch(
             num_videos=4,
             num_chunks=10,
-            bitrate_candidates=[300, 700, 1100, 1500, 1900, 2300, 2700],
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
         )
         env = LadderSelectionEnv(
             traces=traces,
             video_profiles=videos,
-            candidate_bitrates=[300, 700, 1100, 1500, 1900, 2300, 2700],
             ladder_size=5,
             min_spacing_kbps=400,
             min_coverage_kbps=1200,
@@ -121,10 +189,12 @@ class SyntheticPipelineTests(unittest.TestCase):
 
         # 新论文方案检查：observation 维度为 32
         self.assertEqual(state["observation"].shape[0], 32)
+        self.assertEqual(env.action_dim, 12)
+        self.assertEqual(env.candidate_bitrates.tolist(), list(DEFAULT_BITRATE_CANDIDATES))
 
-        # 构造一个 7 维 Z 向量（该测试 candidate_bitrates 长度为 7）
+        # 构造一个 12 维 Z 向量，确保 Top-5 稳定选到固定候选集合的前 5 个码率。
         # 使用严格递减正值确保 Top-5 稳定选到 [0,1,2,3,4]
-        Z = np.array([7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0], dtype=np.float32)
+        Z = np.array([12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0], dtype=np.float32)
         next_state, reward, done, info = env.step(Z)
 
         # Z → Top-5 → ladder，验证 ladder 长度为 5
@@ -144,21 +214,326 @@ class SyntheticPipelineTests(unittest.TestCase):
         videos = SyntheticVideoProfileGenerator(seed=13).generate_batch(
             num_videos=3,
             num_chunks=12,
-            bitrate_candidates=[300, 700, 1100, 1500, 1900, 2300, 2700],
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
         )
         env = LadderSelectionEnv(
             traces=traces,
             video_profiles=videos,
-            candidate_bitrates=[300, 700, 1100, 1500, 1900, 2300, 2700],
             num_clients=5,
             seed=13,
         )
         env.reset()
-        evaluation = env.evaluate_ladder([300, 700, 1100, 1900, 2700])
+        evaluation = env.evaluate_ladder([250, 600, 1200, 2300, 7000])
         self.assertTrue(np.isfinite(evaluation.reward))
         # 验证 LadderEvaluation 不再有 storage_cost / coverage_bonus 字段
         self.assertFalse(hasattr(evaluation, "storage_cost"))
         self.assertFalse(hasattr(evaluation, "coverage_bonus"))
+
+    def test_qoe_alpha_changes_rebuffer_penalty(self):
+        """验证 alpha 会影响 simulator 中的 QoE 重缓冲惩罚。"""
+        metrics_without_rebuffer_penalty = ChunkLevelSimulator(
+            qoe_alpha=0.0,
+            qoe_beta=0.0,
+        )._compute_final_metrics(
+            bitrate_history=[300, 300],
+            buffer_history=[0.0, 0.0],
+            throughput_history=[1.0, 1.0],
+            quality_history=[80.0, 80.0],
+            total_rebuffer=2.0,
+        )
+        metrics_with_rebuffer_penalty = ChunkLevelSimulator(
+            qoe_alpha=4.3,
+            qoe_beta=0.0,
+        )._compute_final_metrics(
+            bitrate_history=[300, 300],
+            buffer_history=[0.0, 0.0],
+            throughput_history=[1.0, 1.0],
+            quality_history=[80.0, 80.0],
+            total_rebuffer=2.0,
+        )
+        self.assertGreater(metrics_without_rebuffer_penalty.qoe, metrics_with_rebuffer_penalty.qoe)
+        self.assertAlmostEqual(metrics_with_rebuffer_penalty.qoe, 0.8 - 4.3 * 2.0)
+
+    def test_qoe_beta_changes_smoothness_penalty(self):
+        """验证 beta 会影响 simulator 中的 QoE 平滑度惩罚。"""
+        metrics_without_smoothness_penalty = ChunkLevelSimulator(
+            qoe_alpha=0.0,
+            qoe_beta=0.0,
+        )._compute_final_metrics(
+            bitrate_history=[300, 700, 300],
+            buffer_history=[0.0, 0.0, 0.0],
+            throughput_history=[1.0, 1.0, 1.0],
+            quality_history=[50.0, 70.0, 50.0],
+            total_rebuffer=0.0,
+        )
+        metrics_with_smoothness_penalty = ChunkLevelSimulator(
+            qoe_alpha=0.0,
+            qoe_beta=2.0,
+        )._compute_final_metrics(
+            bitrate_history=[300, 700, 300],
+            buffer_history=[0.0, 0.0, 0.0],
+            throughput_history=[1.0, 1.0, 1.0],
+            quality_history=[50.0, 70.0, 50.0],
+            total_rebuffer=0.0,
+        )
+        self.assertGreater(metrics_without_smoothness_penalty.qoe, metrics_with_smoothness_penalty.qoe)
+        self.assertAlmostEqual(metrics_with_smoothness_penalty.qoe, (50.0 + 70.0 + 50.0) / 3 / 100 - 2.0 * 0.2)
+
+    def test_lambda_f_changes_environment_reward(self):
+        """验证 lambda_f 会影响环境最终 reward 的公平性惩罚。"""
+        class FixedMetricsSimulator:
+            def simulate_multi_client(self, bitrate_ladder, video_profile, network_traces, abr_algorithm="mpc"):
+                del bitrate_ladder, video_profile, network_traces, abr_algorithm
+                return AggregateMetrics(
+                    mean_qoe=1.0,
+                    std_qoe=0.25,
+                    mean_rebuffer=0.0,
+                    mean_bitrate=0.0,
+                    mean_quality=0.0,
+                    mean_smoothness=0.0,
+                    client_metrics=[],
+                )
+
+        traces = SyntheticTraceGenerator(seed=19).generate_batch(num_traces=2, duration_range=(40, 40))
+        videos = SyntheticVideoProfileGenerator(seed=19).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+        env_without_fairness_penalty = LadderSelectionEnv(
+            traces=traces,
+            video_profiles=videos,
+            simulator=FixedMetricsSimulator(),
+            reward_config={"lambda_f": 0.0},
+            seed=19,
+        )
+        env_with_fairness_penalty = LadderSelectionEnv(
+            traces=traces,
+            video_profiles=videos,
+            simulator=FixedMetricsSimulator(),
+            reward_config={"lambda_f": 1.0},
+            seed=19,
+        )
+        env_without_fairness_penalty.reset()
+        env_with_fairness_penalty.reset()
+        reward_without_penalty = env_without_fairness_penalty.evaluate_ladder([300, 700, 1100, 1500, 1900]).reward
+        reward_with_penalty = env_with_fairness_penalty.evaluate_ladder([300, 700, 1100, 1500, 1900]).reward
+
+        self.assertAlmostEqual(reward_without_penalty, 1.0)
+        self.assertAlmostEqual(reward_with_penalty, 0.75)
+
+    def test_experiment_env_builders_pass_reward_config(self):
+        """验证 experiments 入口构造环境时会传入 reward_config。"""
+        traces = SyntheticTraceGenerator(seed=20).generate_batch(num_traces=2, duration_range=(40, 40))
+        videos = SyntheticVideoProfileGenerator(seed=20).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+        config = {"reward": {"alpha": 2.0, "beta": 3.0, "lambda_f": 0.7}}
+
+        builders = [
+            train_ladder_policy.build_experiment_env,
+            evaluate_dynamic_vs_fixed.build_experiment_env,
+            ablation_synthetic_settings.build_experiment_env,
+        ]
+        for builder in builders:
+            env = builder(
+                traces=traces,
+                videos=videos,
+                num_clients=1,
+                seed=20,
+                config=config,
+            )
+            self.assertEqual(env.alpha, 2.0)
+            self.assertEqual(env.beta, 3.0)
+            self.assertEqual(env.lambda_f, 0.7)
+            self.assertEqual(env.simulator.qoe_alpha, 2.0)
+            self.assertEqual(env.simulator.qoe_beta, 3.0)
+
+    def test_experiment_env_builders_keep_default_reward_config_when_missing(self):
+        """验证 experiments 未提供 reward 配置时仍保持论文默认值。"""
+        traces = SyntheticTraceGenerator(seed=22).generate_batch(num_traces=2, duration_range=(40, 40))
+        videos = SyntheticVideoProfileGenerator(seed=22).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+
+        env = train_ladder_policy.build_experiment_env(
+            traces=traces,
+            videos=videos,
+            num_clients=1,
+            seed=22,
+            config={},
+        )
+
+        self.assertEqual(env.alpha, 4.3)
+        self.assertEqual(env.beta, 1.0)
+        self.assertEqual(env.lambda_f, 0.1)
+        self.assertEqual(env.simulator.qoe_alpha, 4.3)
+        self.assertEqual(env.simulator.qoe_beta, 1.0)
+
+    def test_observation_network_features_use_history_window_only(self):
+        """验证 B/F 只使用 split 前的历史窗口，不泄露后续高吞吐量。"""
+        throughput = np.asarray([1.0] * 20 + [10.0] * 20, dtype=np.float32)
+        trace = Trace(
+            trace_id="low_history_high_eval",
+            profile="test",
+            time_ms=np.arange(throughput.size, dtype=np.float32) * 1000.0,
+            throughput_mbps=throughput,
+        )
+        videos = SyntheticVideoProfileGenerator(seed=41).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+        env = LadderSelectionEnv(
+            traces=[trace],
+            video_profiles=videos,
+            num_clients=1,
+            history_window_samples=20,
+            min_eval_samples=20,
+            seed=41,
+        )
+
+        state = env.reset()
+        observation = state["observation"]
+        network_stats = observation[20:28]
+
+        self.assertEqual(observation.shape, (32,))
+        self.assertLess(network_stats[6], 2.0)
+
+    def test_ladder_evaluation_uses_post_split_trace(self):
+        """验证 simulator 评估时使用 split 后的 trace，而不是历史窗口。"""
+        class CapturingSimulator:
+            def __init__(self):
+                self.seen_traces = []
+
+            def simulate_multi_client(self, bitrate_ladder, video_profile, network_traces, abr_algorithm="mpc"):
+                del bitrate_ladder, video_profile, abr_algorithm
+                self.seen_traces = [trace.throughput_mbps.copy() for trace in network_traces]
+                return AggregateMetrics(
+                    mean_qoe=1.0,
+                    std_qoe=0.0,
+                    mean_rebuffer=0.0,
+                    mean_bitrate=0.0,
+                    mean_quality=0.0,
+                    mean_smoothness=0.0,
+                    client_metrics=[],
+                )
+
+        throughput = np.asarray([1.0] * 20 + [10.0] * 20, dtype=np.float32)
+        trace = Trace(
+            trace_id="split_eval_trace",
+            profile="test",
+            time_ms=np.arange(throughput.size, dtype=np.float32) * 1000.0,
+            throughput_mbps=throughput,
+        )
+        videos = SyntheticVideoProfileGenerator(seed=42).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+        simulator = CapturingSimulator()
+        env = LadderSelectionEnv(
+            traces=[trace],
+            video_profiles=videos,
+            simulator=simulator,
+            num_clients=1,
+            history_window_samples=20,
+            min_eval_samples=20,
+            seed=42,
+        )
+
+        env.reset()
+        env.evaluate_ladder([250, 600, 1200, 2300, 7000])
+
+        self.assertEqual(len(simulator.seen_traces), 1)
+        self.assertTrue(np.all(simulator.seen_traces[0] == 10.0))
+
+    def test_ladder_env_rejects_trace_too_short_for_history_and_eval_windows(self):
+        """验证 trace 不足 history + eval 最小长度时 fail fast。"""
+        throughput = np.ones(30, dtype=np.float32)
+        trace = Trace(
+            trace_id="short_trace",
+            profile="test",
+            time_ms=np.arange(throughput.size, dtype=np.float32) * 1000.0,
+            throughput_mbps=throughput,
+        )
+        videos = SyntheticVideoProfileGenerator(seed=43).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+        env = LadderSelectionEnv(
+            traces=[trace],
+            video_profiles=videos,
+            num_clients=1,
+            history_window_samples=20,
+            min_eval_samples=20,
+            seed=43,
+        )
+
+        with self.assertRaisesRegex(ValueError, "short_trace.*30.*history_window_samples.*min_eval_samples"):
+            env.reset()
+
+    def test_build_env_uses_configured_trace_split_windows_for_short_deepladder_like_trace(self):
+        """验证 build_env 从 default.yaml 传入 trace split 参数并兼容 22 样本 trace。"""
+        throughput = np.ones(22, dtype=np.float32)
+        trace = Trace(
+            trace_id="deepladder_like_22_samples",
+            profile="deepladder",
+            time_ms=np.arange(throughput.size, dtype=np.float32) * 1000.0,
+            throughput_mbps=throughput,
+        )
+        videos = SyntheticVideoProfileGenerator(seed=44).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+        config = _load_config(str(ROOT / "configs" / "default.yaml"))
+
+        env = build_env(
+            traces=[trace],
+            videos=videos,
+            seed=44,
+            num_clients=1,
+            reward_config=config.get("reward", {}),
+            env_config=config.get("env", {}),
+        )
+        state = env.reset()
+
+        self.assertEqual(env.history_window_samples, 10)
+        self.assertEqual(env.min_eval_samples, 10)
+        self.assertEqual(state["observation"].shape, (32,))
+        self.assertEqual(env.action_dim, 12)
+
+    def test_ladder_env_rejects_trace_shorter_than_configured_ten_plus_ten_window(self):
+        """验证 10+10 trace split 下长度小于 20 仍会 fail fast。"""
+        throughput = np.ones(19, dtype=np.float32)
+        trace = Trace(
+            trace_id="too_short_for_ten_plus_ten",
+            profile="deepladder",
+            time_ms=np.arange(throughput.size, dtype=np.float32) * 1000.0,
+            throughput_mbps=throughput,
+        )
+        videos = SyntheticVideoProfileGenerator(seed=45).generate_batch(
+            num_videos=1,
+            num_chunks=4,
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
+        )
+        env = LadderSelectionEnv(
+            traces=[trace],
+            video_profiles=videos,
+            num_clients=1,
+            history_window_samples=10,
+            min_eval_samples=10,
+            seed=45,
+        )
+
+        with self.assertRaisesRegex(ValueError, "too_short_for_ten_plus_ten.*19.*10 \\+ 10"):
+            env.reset()
 
     def test_ppo_smoke_training_improves_over_random_baseline(self):
         """验证 PPO smoke training 至少不会明显差于随机基线。"""
@@ -172,12 +547,11 @@ class SyntheticPipelineTests(unittest.TestCase):
         videos = SyntheticVideoProfileGenerator(seed=21).generate_batch(
             num_videos=6,
             num_chunks=12,
-            bitrate_candidates=[300, 700, 1100, 1500, 1900, 2300, 2700],
+            bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
         )
         env = LadderSelectionEnv(
             traces=traces,
             video_profiles=videos,
-            candidate_bitrates=[300, 700, 1100, 1500, 1900, 2300, 2700],
             ladder_size=5,
             min_spacing_kbps=400,
             min_coverage_kbps=1200,

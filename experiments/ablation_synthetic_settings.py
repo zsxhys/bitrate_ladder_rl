@@ -9,8 +9,11 @@ import json
 from pathlib import Path
 import sys
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
+CONFIG = ROOT / "configs" / "default.yaml"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(SRC) not in sys.path:
@@ -27,8 +30,40 @@ from src.models.actor_critic import ActorCriticNetwork
 from src.training.ppo_trainer import PPOTrainer
 
 
+def _load_config(config_path: Path = CONFIG) -> dict:
+    """加载 YAML 配置文件。"""
+    if not config_path.exists():
+        return {}
+    with open(config_path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def build_experiment_env(
+    traces,
+    videos,
+    num_clients: int,
+    seed: int,
+    config: dict | None = None,
+    min_spacing_kbps: int = 200,
+    min_coverage_kbps: int = 1200,
+) -> LadderSelectionEnv:
+    """按实验入口配置构造 LadderSelectionEnv。"""
+    config = config if config is not None else _load_config()
+    return LadderSelectionEnv(
+        traces=traces,
+        video_profiles=videos,
+        candidate_bitrates=DEFAULT_BITRATE_CANDIDATES,
+        num_clients=num_clients,
+        min_spacing_kbps=min_spacing_kbps,
+        min_coverage_kbps=min_coverage_kbps,
+        seed=seed,
+        reward_config=config.get("reward", {}),
+    )
+
+
 def run_variant(seed: int, min_spacing_kbps: int, min_coverage_kbps: int) -> dict:
     """运行一组消融配置，并返回结果摘要。"""
+    config = _load_config()
     data_root = ROOT / "data" / "synthetic" / f"ablation_seed_{seed}"
     trace_dir = data_root / "traces"
     video_dir = data_root / "video_profiles"
@@ -43,14 +78,14 @@ def run_variant(seed: int, min_spacing_kbps: int, min_coverage_kbps: int) -> dic
         )
     traces = load_traces(trace_dir)
     videos = load_video_profiles(video_dir)
-    env = LadderSelectionEnv(
+    env = build_experiment_env(
         traces=traces,
-        video_profiles=videos,
-        candidate_bitrates=DEFAULT_BITRATE_CANDIDATES,
+        videos=videos,
         num_clients=12,
         min_spacing_kbps=min_spacing_kbps,
         min_coverage_kbps=min_coverage_kbps,
         seed=seed,
+        config=config,
     )
     model = ActorCriticNetwork(state_dim=env.observation_dim, action_dim=env.action_dim)
     trainer = PPOTrainer(env=env, model=model)

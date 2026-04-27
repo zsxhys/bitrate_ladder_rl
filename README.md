@@ -251,31 +251,31 @@ python -m unittest tests.test_synthetic_pipeline
 
 ### 状态
 
-环境观测由以下部分拼接而成：
+环境观测固定为 32 维，由以下部分拼接而成：
 
-- 带宽分布对数分箱特征
-- 吞吐统计摘要
-- 上一轮部署的 ladder
-- 当前已选择的部分 ladder
-- 当前选择进度
-- 模拟视频内容特征
+- `B(8)`：基于历史观测窗口 `history_traces` 的带宽分布对数分箱特征
+- `H(12)`：码率历史分布特征
+- `F(8)`：基于历史观测窗口 `history_traces` 的网络统计特征，具体为 `[min, p10, p25, p50, p75, p90, max, std]`
+- `V(4)`：模拟视频内容特征
+
+Trace split 语义：
+
+- `history_traces` 用于构造 `B(8)` 和 `F(8)`
+- `eval_traces` 用于 simulator reward evaluation
+- 默认 `history_window_samples=10`
+- 默认 `min_eval_samples=10`
 
 ### 动作
 
-- 从候选码率集合中逐步选择 ladder
-- 每步选 1 个码率
-- 总共选满 `ladder_size=5`
-- 使用 `action mask` 保证：
-  - 不重复
-  - 严格递增
-  - 满足最小码率间隔
+- actor 输出 12 维 logits `Z`
+- 环境内部对 `Z` 执行 Top-5，生成 `ladder_size=5` 的 bitrate ladder
 
 ### 奖励
 
 奖励来自完整 ladder 的多客户端播放仿真结果，当前形式为：
 
 ```text
-reward = mean_qoe - 0.1 * std_qoe - 0.05 * storage_cost + coverage_bonus
+reward = mean_qoe - lambda_f * std_qoe
 ```
 
 其中 QoE 由平均质量、重缓冲和平滑度共同决定。

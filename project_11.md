@@ -47,12 +47,14 @@ PPOTrainer.train()
 
 | 分量 | 维度 | 来源 | 物理含义 |
 |------|------|------|---------|
-| B(8) | 8 | `LogarithmicBandwidthBinner` 对所有 `current_traces` 拼接样本分箱 | 所有 client 的带宽分布概率（对数尺度） |
+| B(8) | 8 | `LogarithmicBandwidthBinner` 对 `history_traces` 历史观测窗口样本分箱 | 历史观测窗口内所有 client 的带宽分布概率（对数尺度） |
 | H(12) | 12 | `BitrateHistoryTracker` 滑动窗口频率向量 | 上一个 ladder 的码率使用频率分布 |
-| F(8) | 8 | `NetworkPredictor.compute_multi_client_stats(current_traces)` | 多 client 带宽统计：min / p10 / p25 / p50 / p75 / p90 / max / std |
+| F(8) | 8 | `NetworkPredictor.compute_multi_client_stats(history_traces)` | 历史观测窗口多 client 网络统计：min / p10 / p25 / p50 / p75 / p90 / max / std |
 | V(4) | 4 | `VideoProfile.feature`（SI_mean / SI_std / TI_mean / TI_std） | 视频内容复杂度特征 |
 
-**状态构造位置**：`streaming_env.py:221` `_build_observation()`
+Trace split：`history_traces` 用于构造 `B(8)` 和 `F(8)`，`eval_traces` 用于 simulator reward evaluation；默认 `history_window_samples=10`，`min_eval_samples=10`。
+
+**状态构造位置**：`streaming_env.py` `_build_observation()`
 
 ### 3.2 动作空间（Z → Top-K）
 

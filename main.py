@@ -111,28 +111,29 @@ def prepare_data(
     return traces, videos
 
 
-def build_env(traces, videos, seed: int, num_clients: int, reward_config: dict | None = None) -> LadderSelectionEnv:
+def build_env(
+    traces,
+    videos,
+    seed: int,
+    num_clients: int,
+    reward_config: dict | None = None,
+    env_config: dict | None = None,
+) -> LadderSelectionEnv:
     """根据已加载数据构建服务器端 ladder 选择环境。
 
-    候选码率从视频 profile 的实际 chunk_sizes keys 动态确定，
-    以兼容 real 视频源（只有 2 个码率：2850, 4300）而非默认的 12 个码率。
-    同时限制 ladder_size 以确保约束可满足。
+    论文设计固定使用 12 个候选码率，环境动作维度必须保持为 12。
     """
-    # Collect all bitrates present across all video profiles
-    all_bitrates: set[int] = set()
-    for vp in videos:
-        all_bitrates.update(vp.chunk_sizes.keys())
-    candidate_bitrates = sorted(all_bitrates) if all_bitrates else list(DEFAULT_BITRATE_CANDIDATES)
-
+    trace_split_config = (env_config or {}).get("trace_split", {})
     return LadderSelectionEnv(
         traces=traces,
         video_profiles=videos,
-        candidate_bitrates=candidate_bitrates,
+        candidate_bitrates=DEFAULT_BITRATE_CANDIDATES,
         num_clients=num_clients,
         seed=seed,
         reward_config=reward_config,
-        # Real video source only has 2 bitrates → ladder_size capped at 2
-        ladder_size=min(5, len(candidate_bitrates)),
+        history_window_samples=trace_split_config.get("history_window_samples", 10),
+        min_eval_samples=trace_split_config.get("min_eval_samples", 10),
+        ladder_size=5,
     )
 
 
@@ -219,6 +220,7 @@ def main() -> None:
         seed=args.seed,
         num_clients=args.num_clients,
         reward_config=config.get("reward", {}),
+        env_config=config.get("env", {}),
     )
     hidden_dims = config.get("model", {}).get("hidden_dims", [256, 128])
     model = ActorCriticNetwork(state_dim=env.observation_dim, action_dim=env.action_dim, hidden_dims=hidden_dims)

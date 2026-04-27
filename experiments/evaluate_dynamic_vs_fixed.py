@@ -42,6 +42,25 @@ def _load_config(config_path: Path) -> dict:
         return yaml.safe_load(f) or {}
 
 
+def build_experiment_env(
+    traces,
+    videos,
+    num_clients: int,
+    seed: int,
+    config: dict | None = None,
+) -> LadderSelectionEnv:
+    """按实验入口配置构造 LadderSelectionEnv。"""
+    config = config if config is not None else _load_config(CONFIG)
+    return LadderSelectionEnv(
+        traces=traces,
+        video_profiles=videos,
+        candidate_bitrates=DEFAULT_BITRATE_CANDIDATES,
+        num_clients=num_clients,
+        seed=seed,
+        reward_config=config.get("reward", {}),
+    )
+
+
 def parse_args() -> argparse.Namespace:
     """解析评估脚本参数。"""
     parser = argparse.ArgumentParser(description="Evaluate dynamic ladder versus fixed baselines")
@@ -117,12 +136,12 @@ def main() -> None:
             bitrate_candidates=DEFAULT_BITRATE_CANDIDATES,
         )
     videos = load_video_profiles(video_dir)
-    env = LadderSelectionEnv(
+    env = build_experiment_env(
         traces=traces,
-        video_profiles=videos,
-        candidate_bitrates=DEFAULT_BITRATE_CANDIDATES,
+        videos=videos,
         num_clients=args.num_clients,
         seed=args.seed,
+        config=config,
     )
 
     hidden_dims = config.get("model", {}).get("hidden_dims", [256, 128])

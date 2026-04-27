@@ -58,13 +58,15 @@ Synthetic Traces + Video Profiles → LadderSelectionEnv → PPOTrainer → rewa
 ### Data Layer (`src/data/`, `src/features/`)
 - `SyntheticTraceGenerator` produces 5 network profiles (low_stable, medium_variable, high_stable, bursty, periodic). Real DeepLadder traces load via `load_deepladder_traces()`.
 - `SyntheticVideoProfileGenerator` generates `chunk_sizes[bitrate][chunk]` and `vmaf[bitrate][chunk]` arrays with monotonicity constraints. Data serialized as `.npz` in `data/synthetic/`.
-- `LogarithmicBandwidthBinner` converts bandwidth samples to a 6-bin log-scale distribution used in the state vector.
+- `LogarithmicBandwidthBinner` converts the history observation window into an 8-bin log-scale bandwidth distribution used in the state vector.
 
 ### Environment (`src/environment/streaming_env.py`)
-- `LadderSelectionEnv` — **single-step episodes**: `reset()` draws a video + N client traces; `step(action)` receives all 5 ladder bitrate indices at once, validates them, runs the simulator, returns reward and `done=True`.
-- **State vector** (~19-dim): `[bandwidth_dist(6) | throughput_summary(4) | prev_ladder_normalized(5) | video_feature(4)]`
-- **Constraints on action**: strictly increasing bitrates, `min_spacing_kbps=200`, `min_coverage_kbps=1200`
-- **Reward**: `mean_qoe - 0.1*std_qoe - 0.05*storage_cost + coverage_bonus`
+- `LadderSelectionEnv` — **single-step episodes**: `reset()` draws a video + N client traces, splits each trace into `history_traces` and `eval_traces`; `step(action)` receives a 12-dimensional logits vector `Z`, applies Top-5 internally, runs the simulator, returns reward and `done=True`.
+- **State vector** (32-dim): `B(8) + H(12) + F(8) + V(4)`.
+- **B(8)**: bandwidth distribution from the history observation window.
+- **F(8)**: network statistics from the history observation window: `[min, p10, p25, p50, p75, p90, max, std]`.
+- **Trace split**: `history_traces` build `B(8)` and `F(8)`; `eval_traces` are used by simulator reward evaluation. Defaults are `history_window_samples=10` and `min_eval_samples=10`.
+- **Reward**: `mean_qoe - lambda_f * std_qoe`.
 
 ### Simulator (`src/simulator/chunk_simulator.py`)
 - `MPCABR` — lightweight MPC ABR controller using harmonic-mean bandwidth prediction. Scores bitrates on quality gain, rebuffer penalty (4.3×), smoothness penalty (0.8×).

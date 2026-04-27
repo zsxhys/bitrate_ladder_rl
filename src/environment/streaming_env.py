@@ -16,7 +16,7 @@ import numpy as np
 
 from ..data.network_traces import Trace
 from ..features.bandwidth_binning import LogarithmicBandwidthBinner
-from ..features.video_extractor import VideoProfile
+from ..features.video_extractor import DEFAULT_BITRATE_CANDIDATES, VideoProfile
 from ..features.bitrate_history import BitrateHistoryTracker
 from ..features.network_predictor import NetworkPredictor
 from ..simulator.chunk_simulator import AggregateMetrics, ChunkLevelSimulator, MPCABR
@@ -45,6 +45,8 @@ class LadderSelectionEnv:
         simulator: Optional[ChunkLevelSimulator] = None,
         seed: int = 42,
         reward_config: Optional[dict] = None,
+        history_window_samples: int = 10,
+        min_eval_samples: int = 10,
     ):
         """初始化强化学习环境。
 
@@ -58,40 +60,79 @@ class LadderSelectionEnv:
         if not self.video_profiles:
             raise ValueError("LadderSelectionEnv requires at least one video profile")
 
-        self.candidate_bitrates = np.asarray(sorted(candidate_bitrates or self.video_profiles[0].chunk_sizes.keys()), dtype=np.int32)
+        if candidate_bitrates is not None and list(candidate_bitrates) != list(DEFAULT_BITRATE_CANDIDATES):
+            raise ValueError(
+                "candidate_bitrates must match DEFAULT_BITRATE_CANDIDATES exactly: "
+                f"{list(DEFAULT_BITRATE_CANDIDATES)}"
+            )
+        self._validate_video_profiles_cover_fixed_candidates()
+        self.candidate_bitrates = np.asarray(DEFAULT_BITRATE_CANDIDATES, dtype=np.int32)
         self.ladder_size = ladder_size
         self.min_spacing_kbps = min_spacing_kbps
         self.min_coverage_kbps = min_coverage_kbps
         self.num_clients = num_clients
-        self.simulator = simulator or ChunkLevelSimulator()
+        self.history_window_samples = int(history_window_samples)
+        self.min_eval_samples = int(min_eval_samples)
+        if self.history_window_samples <= 0:
+            raise ValueError("history_window_samples must be positive")
+        if self.min_eval_samples <= 0:
+            raise ValueError("min_eval_samples must be positive")
         self.rng = np.random.default_rng(seed)
         self.binner = LogarithmicBandwidthBinner()
-
-        # Use only the available bitrates for the initial ladder
-        self.previous_ladder = self._build_available_ladder()
-        self.current_video: Optional[VideoProfile] = None
-        self.current_traces: List[Trace] = []
-        self.latest_evaluation: Optional[LadderEvaluation] = None
-
-        # 子阶段2新增：H(12) 历史码率分布跟踪器
-        self.history_tracker = BitrateHistoryTracker(window_size=100)
-        # 子阶段2新增：F(8) 未来网络统计量预测器
-        self.network_predictor = NetworkPredictor()
 
         # reward 配置（阶段2A）
         _rc = reward_config if reward_config is not None else {}
         self.alpha = _rc.get("alpha", 4.3)
         self.beta = _rc.get("beta", 1.0)
         self.lambda_f = _rc.get("lambda_f", 0.1)
+        if simulator is None:
+            self.simulator = ChunkLevelSimulator(qoe_alpha=self.alpha, qoe_beta=self.beta)
+        else:
+            self.simulator = simulator
+            if isinstance(self.simulator, ChunkLevelSimulator):
+                self.simulator.qoe_alpha = self.alpha
+                self.simulator.qoe_beta = self.beta
+
+        # Use only the available bitrates for the initial ladder
+        self.previous_ladder = self._build_available_ladder()
+        self.current_video: Optional[VideoProfile] = None
+        self.current_traces: List[Trace] = []
+        self.history_traces: List[Trace] = []
+        self.eval_traces: List[Trace] = []
+        self.trace_split_indices: List[int] = []
+        self.latest_evaluation: Optional[LadderEvaluation] = None
+
+        # 子阶段2新增：H(12) 历史码率分布跟踪器
+        self.history_tracker = BitrateHistoryTracker(window_size=100)
+        # 子阶段2新增：F(8) 历史观测窗口网络统计量提取器
+        self.network_predictor = NetworkPredictor()
 
         self.observation_dim = self._build_observation().shape[0]
         self.action_dim = len(self.candidate_bitrates)
+
+    def _validate_video_profiles_cover_fixed_candidates(self) -> None:
+        """确保每个视频 profile 覆盖固定的 12 个候选码率。"""
+        required = set(int(bitrate) for bitrate in DEFAULT_BITRATE_CANDIDATES)
+        for video_profile in self.video_profiles:
+            chunk_bitrates = set(int(bitrate) for bitrate in video_profile.chunk_sizes.keys())
+            vmaf_bitrates = set(int(bitrate) for bitrate in video_profile.vmaf.keys())
+            missing_chunk_sizes = sorted(required - chunk_bitrates)
+            missing_vmaf = sorted(required - vmaf_bitrates)
+            if missing_chunk_sizes or missing_vmaf:
+                video_id = getattr(video_profile, "video_id", "<unknown>")
+                raise ValueError(
+                    f"Video profile {video_id} does not cover fixed candidate bitrates. "
+                    f"missing chunk_sizes={missing_chunk_sizes}; missing vmaf={missing_vmaf}"
+                )
 
     def reset(self) -> Dict[str, np.ndarray]:
         """重置环境，并随机抽取当前视频和客户端轨迹。"""
         self.current_video = self.video_profiles[int(self.rng.integers(0, len(self.video_profiles)))]
         indices = self.rng.integers(0, len(self.traces), size=self.num_clients)
         self.current_traces = [self.traces[int(index)] for index in indices]
+        self.history_traces, self.eval_traces, self.trace_split_indices = self._split_traces_for_episode(
+            self.current_traces
+        )
         self.latest_evaluation = None
         # 重置历史跟踪器（新 episode 从零开始）
         self.history_tracker.reset()
@@ -147,14 +188,14 @@ class LadderSelectionEnv:
         alpha, beta, lambda_f 均从 self.alpha / self.beta / self.lambda_f 读取（阶段2A配置化）。
         VMAF_mean 等已在 ChunkLevelSimulator 的 SessionMetrics.qoe 中预计算。
         """
-        if self.current_video is None or not self.current_traces:
+        if self.current_video is None or not self.eval_traces:
             raise RuntimeError("Environment must be reset before ladder evaluation")
 
         ladder = sorted(int(value) for value in ladder)
         metrics = self.simulator.simulate_multi_client(
             bitrate_ladder=ladder,
             video_profile=self.current_video,
-            network_traces=self.current_traces,
+            network_traces=self.eval_traces,
             abr_algorithm=MPCABR(),
         )
         # 论文方案 reward：mean(QoE) - λ * std(QoE)
@@ -234,11 +275,11 @@ class LadderSelectionEnv:
         论文方案 32 维状态向量:
             B(8): 带宽分布（对数分箱概率）
             H(12): 历史码率使用分布
-            F(8): 未来网络统计量 [mean, std, min, max, p25, p50, p75, trend]
+            F(8): 历史窗口网络统计量 [min, p10, p25, p50, p75, p90, max, std]
             V(4): 视频内容特征（SI/TI 初版）
         """
-        if self.current_traces:
-            trace_samples = np.concatenate([trace.throughput_mbps for trace in self.current_traces], axis=0)
+        if self.history_traces:
+            trace_samples = np.concatenate([trace.throughput_mbps for trace in self.history_traces], axis=0)
         else:
             trace_samples = np.asarray([2.0, 4.0, 6.0], dtype=np.float32)
 
@@ -248,12 +289,11 @@ class LadderSelectionEnv:
         # H(12): 历史码率使用分布
         history_dist = self.history_tracker.get_distribution()
 
-        # F(8): 未来网络统计量
-        # 取第一条 trace 的完整数据作为"未来预测"代理（单步环境下近似）
-        if self.current_traces:
-            future_stats = self.network_predictor.compute_multi_client_stats(self.current_traces)
+        # F(8): 仅从 ladder 生成前可观测的历史窗口提取网络统计量
+        if self.history_traces:
+            network_stats = self.network_predictor.compute_multi_client_stats(self.history_traces)
         else:
-            future_stats = np.zeros(8, dtype=np.float32)
+            network_stats = np.zeros(8, dtype=np.float32)
 
         # V(4): 视频内容特征（SI/TI 初版）
         video_feature = (
@@ -262,7 +302,45 @@ class LadderSelectionEnv:
             else np.zeros(4, dtype=np.float32)
         )
 
-        return np.concatenate([bandwidth_dist, history_dist, future_stats, video_feature]).astype(np.float32)
+        return np.concatenate([bandwidth_dist, history_dist, network_stats, video_feature]).astype(np.float32)
+
+    def _split_traces_for_episode(self, traces: Sequence[Trace]) -> Tuple[List[Trace], List[Trace], List[int]]:
+        """把每条 trace 切成历史观测窗口和后续评估窗口。"""
+        history_traces: List[Trace] = []
+        eval_traces: List[Trace] = []
+        split_indices: List[int] = []
+        required_samples = self.history_window_samples + self.min_eval_samples
+
+        for trace in traces:
+            sample_count = int(len(trace.throughput_mbps))
+            if sample_count < required_samples:
+                raise ValueError(
+                    f"Trace {trace.trace_id} has {sample_count} samples, but requires at least "
+                    f"history_window_samples + min_eval_samples = "
+                    f"{self.history_window_samples} + {self.min_eval_samples} = {required_samples}"
+                )
+            if len(trace.time_ms) != sample_count:
+                raise ValueError(
+                    f"Trace {trace.trace_id} has mismatched time_ms and throughput_mbps lengths: "
+                    f"{len(trace.time_ms)} vs {sample_count}"
+                )
+
+            split_idx = self.history_window_samples
+            history_traces.append(self._slice_trace(trace, 0, split_idx, "history"))
+            eval_traces.append(self._slice_trace(trace, split_idx, None, "eval"))
+            split_indices.append(split_idx)
+
+        return history_traces, eval_traces, split_indices
+
+    @staticmethod
+    def _slice_trace(trace: Trace, start_idx: int, end_idx: Optional[int], suffix: str) -> Trace:
+        """按样本索引切分 Trace，并保留仿真所需字段。"""
+        return Trace(
+            trace_id=f"{trace.trace_id}_{suffix}",
+            profile=trace.profile,
+            time_ms=trace.time_ms[start_idx:end_idx].astype(np.float32),
+            throughput_mbps=trace.throughput_mbps[start_idx:end_idx].astype(np.float32),
+        )
 
     def _normalize_ladder(self, ladder: Sequence[int]) -> np.ndarray:
         """把 ladder 归一化到 0 到 1 之间，方便网络输入。"""

@@ -69,9 +69,9 @@ Reward 回传给 PPO
 
 环境层
   └─ LadderSelectionEnv
-       - 状态: 带宽分布 + 吞吐统计 + 上轮 ladder + 当前部分 ladder + 视频特征
-       - 动作: 逐步选择码率组成 5 档 ladder
-       - 约束: mask + 最小间隔 + 覆盖范围
+       - 状态: B(8) + H(12) + F(8) + V(4)
+       - B/F: 仅来自 history_traces 历史观测窗口
+       - 动作: 12 维 logits Z，环境内部 Top-5 生成 5 档 ladder
 
 仿真层
   └─ ChunkLevelSimulator + MPCABR
@@ -219,7 +219,7 @@ Reward 回传给 PPO
 
 当前环境不是 Pensieve 式“客户端逐 chunk 选码率”的环境，而是：
 
-> 智能体逐步选择一整套码率阶梯，然后交给客户端 ABR 在这套阶梯上播放
+> 智能体一次输出 12 维 logits `Z`，环境内部 Top-5 生成服务端码率阶梯，然后交给客户端 ABR 在这套阶梯上播放
 
 核心对象：
 
@@ -231,31 +231,35 @@ Reward 回传给 PPO
 1. `reset()`
    - 随机抽取当前视频
    - 随机抽取一组客户端轨迹
-   - 清空当前已选择码率
+   - 将每条 trace 切分为 `history_traces` 和 `eval_traces`
+   - 清空码率历史跟踪器
 
 2. `step(action)`
-   - 每次选择 1 个码率
-   - 共选 `ladder_size=5` 个
-   - 受 `action_mask` 约束
+   - 接收 12 维 logits `Z`
+   - 环境内部执行 Top-5
+   - 生成 `ladder_size=5` 的 ladder
 
-3. 选满 ladder 后：
+3. 生成 ladder 后：
    - 调用 `ChunkLevelSimulator`
-   - 在多客户端轨迹上评估这套 ladder
+   - 在 `eval_traces` 上评估这套 ladder
    - 返回 reward
 
-状态由以下部分组成：
+状态固定为 32 维，由以下部分组成：
 
-- 带宽分布特征
-- 吞吐统计摘要
-- 上一轮 ladder
-- 当前已选择部分 ladder
-- 当前进度
-- 视频内容特征
+- `B(8)`：基于 `history_traces` 历史观测窗口的带宽分布特征
+- `H(12)`：码率历史分布特征
+- `F(8)`：基于 `history_traces` 历史观测窗口的网络统计特征 `[min, p10, p25, p50, p75, p90, max, std]`
+- `V(4)`：视频内容特征
+
+Trace split 默认配置：
+
+- `history_window_samples=10`
+- `min_eval_samples=10`
 
 奖励形式：
 
 ```text
-reward = mean_qoe - 0.1 * std_qoe - 0.05 * storage_cost + coverage_bonus
+reward = mean_qoe - lambda_f * std_qoe
 ```
 
 ---
