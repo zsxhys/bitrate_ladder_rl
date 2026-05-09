@@ -21,6 +21,16 @@ is complete. The safest current description is:
 
 Do not claim production readiness or full paper completion.
 
+## Research Positioning
+
+This project is different from Pensieve-style client-side ABR. Pensieve decides
+the bitrate for the next chunk at the client side. This project studies a
+server-side decision: generate a compact bitrate ladder, then let the client
+ABR choose chunk-level bitrates inside that ladder.
+
+The implementation should therefore be evaluated as a server-side ladder
+generation prototype, not as a replacement for client ABR.
+
 ## State Alignment
 
 Paper target:
@@ -108,6 +118,8 @@ Current implementation:
 - `ChunkLevelSimulator` computes per-client QoE.
 - `LadderSelectionEnv` computes reward as `mean_qoe - lambda_f * std_qoe`.
 - `alpha`, `beta`, and `lambda_f` are configurable in the current design path.
+- Synthetic video quality comes from the `VideoProfile` VMAF data. Real chunk
+  sequential mode can override quality with chunk-level `vmaf_by_bitrate`.
 
 Alignment:
 
@@ -224,6 +236,9 @@ Current gaps:
 - Need clear separation between synthetic, DeepLadder trace, and real chunk
   experiments.
 - Need avoid claiming paper-level performance from smoke tests.
+- Historical notes reported policy collapse and weak sensitivity to `F(8)`.
+  Treat those as diagnostics to re-check with current code, not as final paper
+  conclusions.
 
 Recent must-do:
 

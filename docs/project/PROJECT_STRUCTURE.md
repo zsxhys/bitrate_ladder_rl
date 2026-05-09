@@ -8,20 +8,29 @@
 bitrate_ladder_rl/
 ├── configs/
 │   ├── bitrates_config.yaml
+│   ├── default.yaml
 │   ├── env_config.yaml
-│   └── model_config.yaml
+│   ├── model_config.yaml
+│   └── real_chunk.yaml
 ├── data/
-│   ├── features/
-│   ├── models/
 │   ├── network_traces/
+│   ├── synthetic/
 │   └── videos/
+├── docs/
+│   ├── README.md
+│   ├── development/
+│   ├── paper/
+│   ├── presentation/
+│   └── project/
 ├── experiments/
 │   ├── __init__.py
 │   ├── ablation_synthetic_settings.py
 │   ├── evaluate_dynamic_vs_fixed.py
 │   └── train_ladder_policy.py
 ├── results/
+│   ├── analysis/
 │   ├── data/
+│   ├── plots/
 │   └── synthetic_ppo.pt
 ├── src/
 │   ├── __init__.py
@@ -36,6 +45,9 @@ bitrate_ladder_rl/
 │   ├── features/
 │   │   ├── __init__.py
 │   │   ├── bandwidth_binning.py
+│   │   ├── bitrate_history.py
+│   │   ├── chunk_profile_loader.py
+│   │   ├── network_predictor.py
 │   │   └── video_extractor.py
 │   ├── models/
 │   │   ├── __init__.py
@@ -53,9 +65,10 @@ bitrate_ladder_rl/
 │       └── __init__.py
 ├── tests/
 │   ├── __init__.py
+│   ├── test_real_chunk_pipeline.py
 │   └── test_synthetic_pipeline.py
-├── CODE_GUIDE.md
-├── PROJECT_STRUCTURE.md
+├── AGENTS.md
+├── CLAUDE.md
 ├── README.md
 ├── main.py
 ├── requirements.txt
@@ -66,7 +79,7 @@ bitrate_ladder_rl/
 
 ## 根目录文件作用
 
-### [main.py](./main.py)
+### [main.py](../../main.py)
 
 项目统一入口，支持：
 
@@ -75,11 +88,11 @@ bitrate_ladder_rl/
 - 评估策略
 - 演示一次完整决策
 
-### [README.md](./README.md)
+### [README.md](../../README.md)
 
 项目总说明，面向快速理解和使用。
 
-### [CODE_GUIDE.md](./CODE_GUIDE.md)
+### [CODE_GUIDE.md](../development/CODE_GUIDE.md)
 
 代码层面的说明文档，解释主要模块、调用关系和推荐阅读顺序。
 
@@ -87,11 +100,11 @@ bitrate_ladder_rl/
 
 当前这份文档，聚焦目录结构和文件职责。
 
-### [setup.py](./setup.py)
+### [setup.py](../../setup.py)
 
 项目打包配置。
 
-### [requirements.txt](./requirements.txt)
+### [requirements.txt](../../requirements.txt)
 
 依赖说明。
 
@@ -145,7 +158,7 @@ bitrate_ladder_rl/
 
 当前文件说明：
 
-### [experiments/train_ladder_policy.py](./experiments/train_ladder_policy.py)
+### [experiments/train_ladder_policy.py](../../experiments/train_ladder_policy.py)
 
 作用：
 
@@ -153,19 +166,19 @@ bitrate_ladder_rl/
 - 构建环境和模型
 - 运行 PPO 训练
 
-### [experiments/evaluate_dynamic_vs_fixed.py](./experiments/evaluate_dynamic_vs_fixed.py)
+### [experiments/evaluate_dynamic_vs_fixed.py](../../experiments/evaluate_dynamic_vs_fixed.py)
 
 作用：
 
 - 对比动态 RL ladder 和多种固定基线
 
-### [experiments/ablation_synthetic_settings.py](./experiments/ablation_synthetic_settings.py)
+### [experiments/ablation_synthetic_settings.py](../../experiments/ablation_synthetic_settings.py)
 
 作用：
 
 - 对约束参数做小规模消融实验
 
-### [experiments/__init__.py](./experiments/__init__.py)
+### [experiments/__init__.py](../../experiments/__init__.py)
 
 作用：
 
@@ -196,7 +209,7 @@ bitrate_ladder_rl/
 - 项目核心源码目录
 - 所有可复用运行时模块都应该优先放在这里
 
-### [src/__init__.py](./src/__init__.py)
+### [src/__init__.py](../../src/__init__.py)
 
 作用：
 
@@ -211,7 +224,7 @@ bitrate_ladder_rl/
 
 - 放数据对象与数据生成/加载逻辑
 
-### [src/data/network_traces.py](./src/data/network_traces.py)
+### [src/data/network_traces.py](../../src/data/network_traces.py)
 
 作用：
 
@@ -220,7 +233,7 @@ bitrate_ladder_rl/
 - 保存和加载轨迹文件
 - 轨迹统计分析
 
-### [src/data/__init__.py](./src/data/__init__.py)
+### [src/data/__init__.py](../../src/data/__init__.py)
 
 作用：
 
@@ -234,14 +247,14 @@ bitrate_ladder_rl/
 
 - 放状态构造相关特征和模拟视频 profile 逻辑
 
-### [src/features/bandwidth_binning.py](./src/features/bandwidth_binning.py)
+### [src/features/bandwidth_binning.py](../../src/features/bandwidth_binning.py)
 
 作用：
 
 - 对网络带宽做对数分箱
 - 输出环境需要的分布特征
 
-### [src/features/video_extractor.py](./src/features/video_extractor.py)
+### [src/features/video_extractor.py](../../src/features/video_extractor.py)
 
 作用：
 
@@ -249,7 +262,7 @@ bitrate_ladder_rl/
 - 定义 `SyntheticVideoProfileGenerator`
 - 保存和加载视频 profile 文件
 
-### [src/features/__init__.py](./src/features/__init__.py)
+### [src/features/__init__.py](../../src/features/__init__.py)
 
 作用：
 
@@ -263,14 +276,14 @@ bitrate_ladder_rl/
 
 - 放强化学习环境
 
-### [src/environment/streaming_env.py](./src/environment/streaming_env.py)
+### [src/environment/streaming_env.py](../../src/environment/streaming_env.py)
 
 作用：
 
 - 定义 `LadderSelectionEnv`
 - 管理状态、动作 mask、reward 和 ladder 评估逻辑
 
-### [src/environment/__init__.py](./src/environment/__init__.py)
+### [src/environment/__init__.py](../../src/environment/__init__.py)
 
 作用：
 
@@ -284,7 +297,7 @@ bitrate_ladder_rl/
 
 - 放播放仿真逻辑
 
-### [src/simulator/chunk_simulator.py](./src/simulator/chunk_simulator.py)
+### [src/simulator/chunk_simulator.py](../../src/simulator/chunk_simulator.py)
 
 作用：
 
@@ -292,7 +305,7 @@ bitrate_ladder_rl/
 - 定义 `MPCABR`
 - 计算下载时间、buffer、rebuffer、QoE 和聚合指标
 
-### [src/simulator/__init__.py](./src/simulator/__init__.py)
+### [src/simulator/__init__.py](../../src/simulator/__init__.py)
 
 作用：
 
@@ -306,14 +319,14 @@ bitrate_ladder_rl/
 
 - 放神经网络模型
 
-### [src/models/actor_critic.py](./src/models/actor_critic.py)
+### [src/models/actor_critic.py](../../src/models/actor_critic.py)
 
 作用：
 
 - 定义 `ActorCriticNetwork`
 - 提供策略分布、动作选择和值函数估计
 
-### [src/models/__init__.py](./src/models/__init__.py)
+### [src/models/__init__.py](../../src/models/__init__.py)
 
 作用：
 
@@ -327,21 +340,21 @@ bitrate_ladder_rl/
 
 - 放训练器和训练算法
 
-### [src/training/ppo_trainer.py](./src/training/ppo_trainer.py)
+### [src/training/ppo_trainer.py](../../src/training/ppo_trainer.py)
 
 作用：
 
 - 定义 `PPOTrainer`
 - 实现 rollout 收集、GAE、PPO 更新和评估
 
-### [src/training/a3c_trainer.py](./src/training/a3c_trainer.py)
+### [src/training/a3c_trainer.py](../../src/training/a3c_trainer.py)
 
 作用：
 
 - 保留 `A3CTrainer` 兼容入口
 - 当前实际行为等价于 `PPOTrainer`
 
-### [src/training/__init__.py](./src/training/__init__.py)
+### [src/training/__init__.py](../../src/training/__init__.py)
 
 作用：
 
@@ -357,7 +370,7 @@ bitrate_ladder_rl/
 
 当前文件：
 
-### [src/abr_algorithms/__init__.py](./src/abr_algorithms/__init__.py)
+### [src/abr_algorithms/__init__.py](../../src/abr_algorithms/__init__.py)
 
 作用：
 
@@ -378,7 +391,7 @@ bitrate_ladder_rl/
 
 当前文件：
 
-### [src/server/__init__.py](./src/server/__init__.py)
+### [src/server/__init__.py](../../src/server/__init__.py)
 
 作用：
 
@@ -394,7 +407,7 @@ bitrate_ladder_rl/
 
 当前文件：
 
-### [src/utils/__init__.py](./src/utils/__init__.py)
+### [src/utils/__init__.py](../../src/utils/__init__.py)
 
 作用：
 
@@ -408,7 +421,7 @@ bitrate_ladder_rl/
 
 - 存放单元测试和小规模集成测试
 
-### [tests/test_synthetic_pipeline.py](./tests/test_synthetic_pipeline.py)
+### [tests/test_synthetic_pipeline.py](../../tests/test_synthetic_pipeline.py)
 
 作用：
 
@@ -422,7 +435,7 @@ bitrate_ladder_rl/
 - 强化学习环境
 - PPO smoke training
 
-### [tests/__init__.py](./tests/__init__.py)
+### [tests/__init__.py](../../tests/__init__.py)
 
 作用：
 
