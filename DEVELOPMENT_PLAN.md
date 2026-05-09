@@ -1,111 +1,216 @@
 # DEVELOPMENT_PLAN.md
 
-This file records the recommended follow-up development order for the PPO
-bitrate ladder generation project.
+This document records the recommended follow-up development route for the
+paper-oriented PPO bitrate ladder generation project.
 
-## Phase 1: Align Documentation and Code Terminology
+The order below is intentional. Earlier phases fix the experimental meaning of
+the simulator and state/action interface. Later phases improve evaluation,
+logging, and real data support.
 
-Goal: identify stale descriptions before editing documentation text.
+## Current Baseline
 
-Tasks:
+Current stable design assumptions:
 
-- Check `README.md`, `CODE_GUIDE.md`, and `CLAUDE.md` for old descriptions of
-  the state space.
-- Check the same documents for old descriptions of the action space.
-- Check the same documents for old descriptions of the reward formula.
-- Produce a checklist of exact sections that need updates.
-- Do not directly edit the documentation body in this phase.
+- candidate bitrates: `250, 400, 600, 850, 1200, 1700, 2300, 3000, 3800, 4700, 5800, 7000`;
+- state: `B(8) + H(12) + F(8) + V(4) = 32`;
+- action: 12-dimensional logits `Z`, environment Top-5 to a 5-entry ladder;
+- reward: `mean(QoE_i) - lambda_f * std(QoE_i)`;
+- QoE: `VMAF_mean / 100 - alpha * rebuffer - beta * smoothness`;
+- default coefficients: `alpha=4.3`, `beta=1.0`, `lambda_f=0.1`.
 
-Expected output:
+Known current limitations:
 
-- A concise list of stale or conflicting documentation passages.
-- A minimal documentation update proposal.
+- `H(12)` is server-side ladder selection history, not client playback bitrate
+  usage history.
+- `F(8)` is computed from history traces, not a true future predictor.
+- The main `Z -> Top-5` path does not enforce spacing or coverage constraints.
+- Real chunk sequential mode needs careful verification of real per-bitrate
+  chunk size usage. Current inspected code still uses dummy chunk sizes in the
+  sequential `VideoProfile`; mark real size integration as TODO unless verified
+  by implementation and tests.
+- Existing results are not enough to claim that PPO outperforms all fixed
+  baselines.
 
-## Phase 2: Reward and QoE Parameter Consistency Check
+## P0: Client Buffer / Rebuffer Simulator
 
-Goal: verify whether the configured reward and simulator QoE parameters match
-the fixed paper design.
+Goal: make the client playback simulator trustworthy enough for paper
+experiments.
 
-Tasks:
+Scope:
 
-- Check whether QoE calculation in the simulator contains hardcoded values.
-- Check whether `configs/default.yaml` values for `alpha`, `beta`, and
-  `lambda_f` actually affect runtime behavior.
-- Identify any mismatch between environment reward configuration and simulator
-  QoE calculation.
-- Propose the smallest code change needed to make parameters consistent.
+- Verify download time calculation from chunk size and throughput.
+- Verify buffer update order:
+  download, rebuffer, buffer drain, chunk playback, buffer cap.
+- Make initial buffer assumptions explicit.
+- Decide whether all clients start from the same buffer or from a distribution.
+- Ensure real chunk mode uses actual `size_by_bitrate` if that data is part of
+  the experiment.
+- Keep MPC ABR behavior documented separately from the environment reward.
 
-Expected output:
+Required checks:
 
-- A list of hardcoded reward/QoE parameters.
-- A minimal implementation proposal.
+- Fixed ladder simulation on deterministic traces.
+- Low bitrate ladder should usually reduce rebuffer under constrained bandwidth.
+- High bitrate ladder should incur higher download time and rebuffer when
+  bandwidth is low.
+- Real chunk tests must fail if real size data is expected but not used.
 
-## Phase 3: Action Space Legality Check
+Exit criteria:
 
-Goal: decide whether the `Z + Top-5` path must enforce ladder constraints.
+- Simulator assumptions are documented.
+- Tests cover buffer and rebuffer edge cases.
+- The simulator can explain why a ladder gets a higher or lower reward.
 
-Tasks:
+## P1: State / Action Alignment
 
-- Check whether `min_spacing_kbps` is enforced when the environment receives
-  the 12-dimensional logits vector `Z`.
-- Check whether `min_coverage_kbps` is enforced in the same path.
-- Decide whether the paper design requires these constraints for Top-5 output.
-- If enforcement is required, propose the smallest implementation approach.
-- Do not directly modify the action logic in this phase.
+Goal: align the implemented state and action semantics with the paper text.
 
-Expected output:
+Scope:
 
-- A clear recommendation: keep unconstrained Top-5 or enforce constraints.
-- A minimal implementation proposal if constraints are required.
+- Keep state dimension fixed at 32.
+- Clarify whether `H(12)` remains server-side ladder history or is changed to
+  client playback bitrate usage history.
+- Clarify whether `F(8)` remains history-window statistics or becomes a true
+  prediction feature.
+- Keep action as 12-dimensional `Z` plus Top-5 unless the user approves a paper
+  design change.
+- Preserve the fixed 12 candidate bitrates and ladder size 5.
 
-## Phase 4: State Space Semantics Check
+Required checks:
 
-Goal: verify whether `H(12)` and `F(8)` represent valid observable features.
+- Observation shape remains 32.
+- `B(8)` and `F(8)` do not use reward-evaluation future trace samples.
+- `Z -> Top-5` behavior is deterministic for known logits.
+- Tests explicitly document whether spacing and coverage are enforced.
 
-Tasks:
+Exit criteria:
 
-- Check whether current `H(12)` semantics are reasonable for the paper design.
-- Check whether current `F(8)` uses only the history observation window and does
-  not leak unavailable playback-window data.
-- Provide a "keep current behavior" option with its assumptions.
-- Provide a "correct to observable features" option with the smallest likely
-  code changes.
+- The paper method section can describe state/action without contradicting code.
 
-Expected output:
+## P2: Exhaustive `C(12,5)` Baseline
 
-- A comparison of both options.
-- A recommendation for the next implementation step.
+Goal: add a strong oracle-style comparison for the fixed 12-candidate, 5-ladder
+action space.
 
-## Phase 5: Unified Configuration Entry
+Scope:
 
-Goal: make runtime configuration behavior explicit and consistent.
+- Enumerate all `C(12,5) = 792` ladders.
+- Evaluate each ladder under the same simulator and trace/video condition.
+- Record the best ladder, best reward, and gap to PPO policy.
+- Keep this as an evaluation baseline, not a training shortcut.
 
-Tasks:
+Required checks:
 
-- Check whether `main.py` uses `configs/default.yaml` consistently.
-- Check whether `experiments/*.py` use `configs/default.yaml` consistently.
-- Identify all places where defaults diverge from the fixed paper design or
-  from `configs/default.yaml`.
-- Propose the smallest configuration-loading change.
+- Enumeration returns exactly 792 ladders.
+- Each ladder is sorted and has length 5.
+- Exhaustive evaluation reuses the same reward path as normal evaluation.
 
-Expected output:
+Exit criteria:
 
-- A list of inconsistent config paths or defaults.
-- A minimal implementation proposal.
+- Reports can compare `RL policy`, `fixed baselines`, `random ladder`, and
+  `exhaustive oracle`.
 
-## Phase 6: Tests and Experiment Verification
+## P3: Reward / QoE / Fairness
 
-Goal: verify behavior with lightweight tests only.
+Goal: keep reward implementation aligned with the paper formula and make
+fairness analysis explicit.
 
-Tasks:
+Scope:
 
-- Add or adjust focused unit tests for changed behavior.
-- Prefer small deterministic tests over training-based assertions.
-- Run only lightweight test commands.
-- Do not run full training jobs as part of routine verification.
+- Keep current reward formula unless the user approves a design change.
+- Verify `alpha`, `beta`, and `lambda_f` flow from config into runtime.
+- Do not reintroduce `storage_cost` or `coverage_bonus` into the main reward.
+- Add sensitivity analysis for `lambda_f`, and later for `alpha` and `beta`.
+- Report `mean_qoe`, `std_qoe`, `rebuffer`, `smoothness`, and average VMAF.
 
-Expected output:
+Required checks:
 
-- A list of tests added or adjusted.
-- The exact lightweight commands run.
-- A short verification result summary.
+- Changing `lambda_f` changes final reward when `std_qoe` is nonzero.
+- QoE is finite under all baseline ladders.
+- Reward output includes enough components to debug policy behavior.
+
+Exit criteria:
+
+- Reward can be explained from logged metrics without hidden terms.
+
+## P4: Evaluation Pipeline
+
+Goal: produce repeatable and comparable experiment outputs.
+
+Scope:
+
+- Standardize evaluation commands.
+- Save JSON and CSV outputs for every evaluation run.
+- Include fixed low, fixed mid, equal spaced, Pensieve-style, random, PPO, and
+  exhaustive oracle when available.
+- Separate synthetic, DeepLadder trace, and real chunk evaluations.
+- Add multi-seed evaluation.
+
+Required checks:
+
+- Evaluation does not silently regenerate incompatible data.
+- Evaluation loads the intended checkpoint.
+- Output files include config, seed, trace source, video source, and branch.
+
+Exit criteria:
+
+- A table can be generated directly from saved outputs for group meetings or
+  paper drafts.
+
+## P5: Training Stability Logging
+
+Goal: make PPO behavior inspectable without relying on long manual runs.
+
+Scope:
+
+- Log train reward, eval reward, entropy, value loss, policy loss, episode
+  length, and selected ladders.
+- Track ladder diversity.
+- Track Top-5 logits margin.
+- Track invalid or fallback actions if any compatibility path is used.
+- Keep training smoke runs small by default.
+
+Required checks:
+
+- Logs are written consistently for synthetic and real chunk modes.
+- No NaN or inf values in saved histories.
+- Checkpoints record enough metadata to avoid hidden architecture mismatch.
+
+Exit criteria:
+
+- Policy collapse or lack of state sensitivity can be diagnosed from logs.
+
+## P6: Real Data Integration
+
+Goal: move from synthetic-only validation to controlled real data experiments.
+
+Scope:
+
+- Keep DeepLadder trace loading stable.
+- Verify real video chunk profile format.
+- Add or confirm chunk-level `features_v4`, `vmaf_by_bitrate`, and
+  `size_by_bitrate`.
+- Expand beyond the current small video set.
+- Define train/test video split.
+- TODO: decide whether future video features remain 4-dimensional SI/TI or move
+  to a learned 16-dimensional feature.
+
+Required checks:
+
+- Real data loader validates all 12 candidate bitrates.
+- Missing VMAF or size data fails early.
+- Real data experiments report data scale and split.
+
+Exit criteria:
+
+- Real data results are clearly separated from synthetic prototype results.
+
+## Non-Goals For Routine Development
+
+- Do not run long training jobs unless explicitly requested.
+- Do not change candidate bitrates casually.
+- Do not change state, action, or reward definitions without explicit approval.
+- Do not claim production readiness.
+- Do not claim PPO is superior before baseline, oracle, and multi-seed evidence
+  supports it.
+
