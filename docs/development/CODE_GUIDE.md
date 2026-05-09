@@ -94,7 +94,7 @@ Reward 回传给 PPO
 
 ## 1. 主入口
 
-### [main.py](./main.py)
+### [main.py](../../main.py)
 
 作用：
 
@@ -121,7 +121,7 @@ Reward 回传给 PPO
 
 ## 2. 数据模块
 
-### [src/data/network_traces.py](./src/data/network_traces.py)
+### [src/data/network_traces.py](../../src/data/network_traces.py)
 
 作用：
 
@@ -159,7 +159,7 @@ Reward 回传给 PPO
 
 ## 3. 特征与视频 profile 模块
 
-### [src/features/video_extractor.py](./src/features/video_extractor.py)
+### [src/features/video_extractor.py](../../src/features/video_extractor.py)
 
 作用：
 
@@ -192,7 +192,7 @@ Reward 回传给 PPO
 - `FeatureCache`
   - 简单内存缓存
 
-### [src/features/bandwidth_binning.py](./src/features/bandwidth_binning.py)
+### [src/features/bandwidth_binning.py](../../src/features/bandwidth_binning.py)
 
 作用：
 
@@ -211,7 +211,7 @@ Reward 回传给 PPO
 
 ## 4. 环境模块
 
-### [src/environment/streaming_env.py](./src/environment/streaming_env.py)
+### [src/environment/streaming_env.py](../../src/environment/streaming_env.py)
 
 作用：
 
@@ -266,7 +266,7 @@ reward = mean_qoe - lambda_f * std_qoe
 
 ## 5. 仿真模块
 
-### [src/simulator/chunk_simulator.py](./src/simulator/chunk_simulator.py)
+### [src/simulator/chunk_simulator.py](../../src/simulator/chunk_simulator.py)
 
 作用：
 
@@ -301,7 +301,7 @@ reward = mean_qoe - lambda_f * std_qoe
 
 ## 6. 模型模块
 
-### [src/models/actor_critic.py](./src/models/actor_critic.py)
+### [src/models/actor_critic.py](../../src/models/actor_critic.py)
 
 作用：
 
@@ -328,7 +328,7 @@ reward = mean_qoe - lambda_f * std_qoe
 
 ## 7. 训练模块
 
-### [src/training/ppo_trainer.py](./src/training/ppo_trainer.py)
+### [src/training/ppo_trainer.py](../../src/training/ppo_trainer.py)
 
 作用：
 
@@ -349,7 +349,7 @@ reward = mean_qoe - lambda_f * std_qoe
 4. `evaluate`
    - 用确定性策略评估当前模型
 
-### [src/training/a3c_trainer.py](./src/training/a3c_trainer.py)
+### [src/training/a3c_trainer.py](../../src/training/a3c_trainer.py)
 
 作用：
 
@@ -361,13 +361,13 @@ reward = mean_qoe - lambda_f * std_qoe
 
 ## 8. 实验脚本
 
-### [experiments/train_ladder_policy.py](./experiments/train_ladder_policy.py)
+### [experiments/train_ladder_policy.py](../../experiments/train_ladder_policy.py)
 
 作用：
 
 - 单独运行训练实验
 
-### [experiments/evaluate_dynamic_vs_fixed.py](./experiments/evaluate_dynamic_vs_fixed.py)
+### [experiments/evaluate_dynamic_vs_fixed.py](../../experiments/evaluate_dynamic_vs_fixed.py)
 
 作用：
 
@@ -380,7 +380,7 @@ reward = mean_qoe - lambda_f * std_qoe
 - `fixed_equal_spaced`
 - `random_ladder`
 
-### [experiments/ablation_synthetic_settings.py](./experiments/ablation_synthetic_settings.py)
+### [experiments/ablation_synthetic_settings.py](../../experiments/ablation_synthetic_settings.py)
 
 作用：
 
@@ -390,7 +390,7 @@ reward = mean_qoe - lambda_f * std_qoe
 
 ## 9. 测试模块
 
-### [tests/test_synthetic_pipeline.py](./tests/test_synthetic_pipeline.py)
+### [tests/test_synthetic_pipeline.py](../../tests/test_synthetic_pipeline.py)
 
 作用：
 

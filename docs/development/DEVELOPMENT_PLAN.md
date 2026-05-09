@@ -167,6 +167,8 @@ Scope:
   length, and selected ladders.
 - Track ladder diversity.
 - Track Top-5 logits margin.
+- Track policy collapse symptoms and sensitivity to `B(8)`, `F(8)`, and
+  `V(4)`.
 - Track invalid or fallback actions if any compatibility path is used.
 - Keep training smoke runs small by default.
 
@@ -179,6 +181,8 @@ Required checks:
 Exit criteria:
 
 - Policy collapse or lack of state sensitivity can be diagnosed from logs.
+- Historical observations such as fixed conservative ladders or weak `F(8)`
+  sensitivity can be reproduced or ruled out under a recorded config.
 
 ## P6: Real Data Integration
 

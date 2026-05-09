@@ -56,10 +56,11 @@ bitrate_ladder_rl/
 ├── configs/                      # 配置文件（当前主要作为参数参考）
 ├── data/                         # 保存生成的数据文件
 ├── docs/                         # 项目、开发、论文和汇报文档
-│   ├── project/                  # 项目结构、概览和改进总结
+│   ├── README.md                 # 文档索引
+│   ├── project/                  # 项目结构说明
 │   ├── development/              # 代码说明、开发计划和 Git/Codex 线程规则
 │   ├── paper/                    # 论文方案与实现对齐文档
-│   └── presentation/             # 汇报材料
+│   └── presentation/             # 汇报材料目录（当前无跟踪文件）
 ├── experiments/                  # 训练/评估/消融实验脚本
 ├── results/                      # 模型权重与结果输出
 ├── src/                          # 核心源码包
