@@ -1,0 +1,6 @@
+~$*.docx
+__pycache__/
+*.pyc
+smoke_tmp_data/
+smoke_tmp_outputs/
+.publish_tmp/
