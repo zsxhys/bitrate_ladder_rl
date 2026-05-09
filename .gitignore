@@ -4,3 +4,8 @@ __pycache__/
 smoke_tmp_data/
 smoke_tmp_outputs/
 .publish_tmp/
+
+# Local data and experiment outputs
+data/videos/
+results/analysis/
+results/plots/
