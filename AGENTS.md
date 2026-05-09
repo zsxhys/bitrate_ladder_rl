@@ -127,7 +127,7 @@ Only one code-changing development thread may be active at a time.
 - Non-code documentation, review, and planning threads may run in parallel only
   if they do not modify `src/`, `experiments/`, or `tests/`.
 - Before changing code, identify the active thread and its Git branch in
-  `CODEX_THREADS.md`.
+  `docs/development/CODEX_THREADS.md`.
 - If thread ownership is unclear, stop and ask the user before editing code.
 
 ## Test Requirements
@@ -158,7 +158,8 @@ asks for it.
 - Feature implementation work must happen on a dedicated branch, normally named
   `feat/<topic>`.
 - Documentation-only work may use `docs/<topic>`.
-- Use the branch listed for the active thread in `CODEX_THREADS.md`.
+- Use the branch listed for the active thread in
+  `docs/development/CODEX_THREADS.md`.
 - Develop only one feature branch at a time.
 - Do not automatically commit.
 - Do not automatically push.

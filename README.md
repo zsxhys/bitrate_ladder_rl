@@ -55,6 +55,11 @@ Reward 回传给 PPO
 bitrate_ladder_rl/
 ├── configs/                      # 配置文件（当前主要作为参数参考）
 ├── data/                         # 保存生成的数据文件
+├── docs/                         # 项目、开发、论文和汇报文档
+│   ├── project/                  # 项目结构、概览和改进总结
+│   ├── development/              # 代码说明、开发计划和 Git/Codex 线程规则
+│   ├── paper/                    # 论文方案与实现对齐文档
+│   └── presentation/             # 汇报材料
 ├── experiments/                  # 训练/评估/消融实验脚本
 ├── results/                      # 模型权重与结果输出
 ├── src/                          # 核心源码包
@@ -69,8 +74,9 @@ bitrate_ladder_rl/
 │   └── utils/                    # 预留给后续通用工具
 ├── tests/                        # 单元测试和 smoke test
 ├── main.py                       # 项目主入口
-├── CODE_GUIDE.md                 # 代码说明文档
-├── PROJECT_STRUCTURE.md          # 项目结构说明
+├── AGENTS.md                     # Codex 开发规则
+├── CLAUDE.md                     # Claude Code 工作说明
+├── README.md                     # 项目总说明
 ├── requirements.txt              # 依赖列表
 └── setup.py                      # 打包配置
 ```
